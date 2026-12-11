@@ -1,7 +1,7 @@
 # JavaScript Games
 
 <div align="center">
-  <img src="img/UnderConstruction.png" alt="Under Construction" width="100">
+  <img src="assets/img/UnderConstruction.png" alt="Under Construction" width="100">
 </div>
 
 
