@@ -1,5 +1,9 @@
 # JavaScript Games
 
+<div align="center">
+  <img src="img/UnderConstruction.png" alt="Under Construction" width="100">
+</div>
+
 
 ## Introduction
 
