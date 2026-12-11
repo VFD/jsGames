@@ -15,4 +15,19 @@ Made with the help of IA.
 Work in progress.
 
 
+Quick changes can be made on all programs.
+
+
+## How To
+
+Prompt efficiency.
+
+YAGNI.
+
+KISS.
+
+Rework the code to be understand by human.
+
+
+
 ___
