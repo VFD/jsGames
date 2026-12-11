@@ -1,0 +1,783 @@
+<!DOCTYPE html>
+<html lang="en-US">
+	<!-- ======================================== -->
+	<head>
+		<meta charset="UTF-8">
+		<meta name="viewport" content="width=device-width, initial-scale=1">
+		<meta name="author" content="Claude Sonnet 5.5, VincentD">
+        <meta name="description" content="Battlezone game in full JavaScript." />
+        <meta name="copyright" content="VincentD" />
+        <meta name="keywords" content="Tank, Battle, Battlezone, Wireframe">
+        <!-- -->
+		<title>Wireframe Tank Battle</title>
+		<!-- -->
+		<style>
+		/* Full-screen black canvas, no scrollbars */
+		html, body { margin: 0; height: 100%; background: #000; overflow: hidden; }
+		canvas { display: block; width: 100%; height: 100%; }
+		</style>
+	</head>
+	<!-- ======================================== -->
+	<body>
+		<!-- -->
+		<canvas id="game"></canvas>
+
+<!-- ======================================== -->
+<!-- -->
+<!-- ======================================== -->
+<script>
+(() => {
+  'use strict';
+
+  // ---------------------------------------------------------------------------
+  // Tuning: the values you are most likely to adjust
+  // ---------------------------------------------------------------------------
+  const TUNING = {
+    PLAYER_SPEED: 14,        // Forward/backward speed (units/s)
+    TURN_RATE: 1.0,          // Player turn speed (rad/s). Adjustable in game with PageUp/PageDown
+    TURN_MIN: 0.3,           // Lower bound for the in-game adjustment
+    TURN_MAX: 3.0,           // Upper bound for the in-game adjustment
+    TURN_STEP: 0.1,          // Increment of the in-game adjustment
+    VOLUME: 0.5,             // Master volume, from 0 to 1
+    SAUCER_FROM_KILL: 1,     // Saucers appear after this many tank kills
+    MISSILE_FROM_KILL: 2,    // Homing missiles appear after this many tank kills
+    SUPER_FROM_KILL: 2,      // Super tanks may appear after this many tank kills
+    SAUCER_SPEED: 9,
+    SAUCER_LIFE: 20,         // Seconds before a saucer leaves on its own
+    MISSILE_SPEED: 22,
+    MISSILE_TURN: 1.1,       // Homing agility (rad/s): lower = easier to dodge
+    MISSILE_LIFE: 12,        // Seconds before a missile self-destructs
+  };
+
+  // ---------------------------------------------------------------------------
+  // Constants
+  // ---------------------------------------------------------------------------
+  const TAU = Math.PI * 2;
+  const GREEN = '#33ff66';
+  const NEAR = 0.1;               // Near clipping plane distance
+  const RENDER_DIST = 220;        // Objects farther than this are not drawn
+  const ARENA = 180;              // Half-size of the playable square
+  const TANK_R = 2;               // Tank collision radius
+  const ENEMY_STANDOFF = 30;      // Enemy stops approaching under this distance
+  const FIRE_RANGE = 110;
+  const SHELL_SPEED = 60;
+  const SHELL_LIFE = 3;           // Seconds
+  const RADAR_RANGE = 150;
+  const MOUNTAIN_DIST = 400;
+  const MOUNTAIN_STEPS = 72;
+
+  const canvas = document.getElementById('game');
+  const ctx = canvas.getContext('2d');
+  let W = 0, H = 0, FOCAL = 0;
+
+  function resize() {
+    W = canvas.width = window.innerWidth;
+    H = canvas.height = window.innerHeight;
+    FOCAL = H; // Focal length in pixels (controls the field of view)
+  }
+  window.addEventListener('resize', resize);
+  resize();
+
+  // ---------------------------------------------------------------------------
+  // Geometry helpers (pure functions, covered by the self-tests)
+  // ---------------------------------------------------------------------------
+  const Geo = {
+    /** Wraps an angle into the range [-PI, PI]. */
+    wrapAngle: (a) => Math.atan2(Math.sin(a), Math.cos(a)),
+
+    clamp: (v, lo, hi) => Math.min(hi, Math.max(lo, v)),
+
+    /** Rotates the (x, z) pair around the vertical axis. */
+    rotateY(x, z, r) {
+      return { x: x * Math.cos(r) + z * Math.sin(r), z: -x * Math.sin(r) + z * Math.cos(r) };
+    },
+
+    /** Turns `current` toward `target` by at most `maxStep`, via the shortest way. */
+    turnToward(current, target, maxStep) {
+      const diff = Geo.wrapAngle(target - current);
+      return Geo.wrapAngle(current + Geo.clamp(diff, -maxStep, maxStep));
+    },
+
+    /** World point -> camera space (z = depth, x = right, y = up). */
+    toCamera(px, py, pz, cam) {
+      const dx = px - cam.x, dz = pz - cam.z;
+      const c = Math.cos(cam.heading), s = Math.sin(cam.heading);
+      return { x: dx * c - dz * s, y: py - cam.y, z: dx * s + dz * c };
+    },
+
+    /** Clips a segment against the near plane. Returns null if fully behind. */
+    clipNear(a, b) {
+      if (a.z < NEAR && b.z < NEAR) return null;
+      if (a.z >= NEAR && b.z >= NEAR) return [a, b];
+      const t = (NEAR - a.z) / (b.z - a.z);
+      const p = { x: a.x + (b.x - a.x) * t, y: a.y + (b.y - a.y) * t, z: NEAR };
+      return a.z < NEAR ? [p, b] : [a, p];
+    },
+
+    /** Perspective projection of a camera-space point to screen pixels. */
+    project(p) {
+      return { x: W / 2 + (p.x * FOCAL) / p.z, y: H / 2 - (p.y * FOCAL) / p.z };
+    },
+  };
+
+  /** Applies a delta to the turn rate, rounded to 0.1 and kept within bounds. */
+  function adjustTurnRate(current, delta) {
+    return Geo.clamp(Math.round((current + delta) * 10) / 10, TUNING.TURN_MIN, TUNING.TURN_MAX);
+  }
+
+  /** Chooses the next tank type. `roll` is a random number in [0, 1). */
+  function pickTankType(kills, roll) {
+    const chance = Geo.clamp((kills - TUNING.SUPER_FROM_KILL + 1) * 0.15, 0, 0.6);
+    return roll < chance ? 'super' : 'standard';
+  }
+
+  // ---------------------------------------------------------------------------
+  // Wireframe models: { verts: [[x, y, z]...], edges: [[i, j]...] }
+  // ---------------------------------------------------------------------------
+  function box(x0, y0, z0, x1, y1, z1) {
+    const verts = [
+      [x0, y0, z0], [x1, y0, z0], [x1, y0, z1], [x0, y0, z1],
+      [x0, y1, z0], [x1, y1, z0], [x1, y1, z1], [x0, y1, z1],
+    ];
+    const edges = [
+      [0, 1], [1, 2], [2, 3], [3, 0], [4, 5], [5, 6], [6, 7], [7, 4],
+      [0, 4], [1, 5], [2, 6], [3, 7],
+    ];
+    return { verts, edges };
+  }
+
+  function pyramid(r, h) {
+    return {
+      verts: [[-r, 0, -r], [r, 0, -r], [r, 0, r], [-r, 0, r], [0, h, 0]],
+      edges: [[0, 1], [1, 2], [2, 3], [3, 0], [0, 4], [1, 4], [2, 4], [3, 4]],
+    };
+  }
+
+  /** Returns a copy of a model moved by (dx, dy, dz). */
+  function translate(model, dx, dy, dz) {
+    return { verts: model.verts.map(([x, y, z]) => [x + dx, y + dy, z + dz]), edges: model.edges };
+  }
+
+  /** Merges several models into one, re-indexing the edges. */
+  function merge(...models) {
+    const verts = [], edges = [];
+    for (const m of models) {
+      const offset = verts.length;
+      verts.push(...m.verts);
+      edges.push(...m.edges.map(([a, b]) => [a + offset, b + offset]));
+    }
+    return { verts, edges };
+  }
+
+  /** Flying saucer: a wide rim ring joined to a small top ring and a small bottom ring. */
+  function saucerModel() {
+    const n = 8, verts = [], edges = [];
+    const ring = (r, y) => {
+      const start = verts.length;
+      for (let i = 0; i < n; i++) {
+        const a = (i / n) * TAU;
+        verts.push([Math.sin(a) * r, y, Math.cos(a) * r]);
+        edges.push([start + i, start + ((i + 1) % n)]);
+      }
+      return start;
+    };
+    const rim = ring(3, 0), top = ring(1.3, 0.9), bottom = ring(1.3, -0.6);
+    for (let i = 0; i < n; i++) edges.push([rim + i, top + i], [rim + i, bottom + i]);
+    return { verts, edges };
+  }
+
+  const MODEL_TANK = merge(
+    box(-1, 0, -1.5, 1, 0.6, 1.5),          // Hull
+    box(-0.6, 0.6, -0.7, 0.6, 1.1, 0.5),    // Turret
+    box(-0.1, 0.75, 0.5, 0.1, 0.95, 2.2)    // Barrel (points toward +z)
+  );
+  // Super tank: lower, wider hull with a pointed turret and a longer barrel
+  const MODEL_SUPER = merge(
+    box(-1.2, 0, -1.7, 1.2, 0.45, 1.7),
+    translate(pyramid(0.8, 0.8), 0, 0.45, -0.2),
+    box(-0.08, 0.5, 0.3, 0.08, 0.66, 2.7)
+  );
+  const MODEL_SAUCER = saucerModel();
+  // Missile: a square tail joined to a nose cone along +z
+  const MODEL_MISSILE = {
+    verts: [[-0.3, 0, -1], [0.3, 0, -1], [0.3, 0.6, -1], [-0.3, 0.6, -1], [0, 0.3, 1.3]],
+    edges: [[0, 1], [1, 2], [2, 3], [3, 0], [0, 4], [1, 4], [2, 4], [3, 4]],
+  };
+  const MODEL_CUBE = box(-2, 0, -2, 2, 3, 2);
+  const MODEL_PYRAMID = pyramid(2.5, 4);
+  const MODEL_SHELL = box(-0.15, 0.65, -0.3, 0.15, 0.95, 0.3);
+
+  const TANK_TYPES = {
+    standard: { model: MODEL_TANK, speed: 7, turn: 0.9, fireMin: 2.0, fireSpread: 2.0, score: 1000 },
+    super: { model: MODEL_SUPER, speed: 12, turn: 1.5, fireMin: 1.2, fireSpread: 1.3, score: 3000 },
+  };
+
+  // ---------------------------------------------------------------------------
+  // Sound: everything is synthesized with the Web Audio API (no audio files)
+  // ---------------------------------------------------------------------------
+  const Sound = (() => {
+    let ac = null, master = null, noiseBuf = null, engineGain = null, muted = false;
+
+    /** Must be called from a user gesture (key press), otherwise browsers keep audio blocked. */
+    function init() {
+      if (ac) { if (ac.state === 'suspended') ac.resume(); return; }
+      const Ctx = window.AudioContext || window.webkitAudioContext;
+      if (!Ctx) return; // No audio support: every effect silently becomes a no-op
+      ac = new Ctx();
+
+      // Master volume: every effect ends here before reaching the speakers
+      master = ac.createGain();
+      master.gain.value = muted ? 0 : TUNING.VOLUME;
+      master.connect(ac.destination);
+
+      // One second of white noise, reused by all noise-based effects
+      noiseBuf = ac.createBuffer(1, ac.sampleRate, ac.sampleRate);
+      const data = noiseBuf.getChannelData(0);
+      for (let i = 0; i < data.length; i++) data[i] = Math.random() * 2 - 1;
+
+      // Continuous engine rumble: oscillator -> low-pass filter -> gain (silent until driven)
+      const osc = ac.createOscillator();
+      osc.type = 'sawtooth';
+      osc.frequency.value = 50;
+      const lowpass = ac.createBiquadFilter();
+      lowpass.type = 'lowpass';
+      lowpass.frequency.value = 180;
+      engineGain = ac.createGain();
+      engineGain.gain.value = 0;
+      osc.connect(lowpass).connect(engineGain).connect(master);
+      osc.start();
+    }
+
+    /** Short pitched beep whose frequency slides from f0 to f1 while its volume fades out. */
+    function tone(type, f0, f1, dur, vol) {
+      if (!ac) return;
+      const t = ac.currentTime;
+      const osc = ac.createOscillator();
+      const gain = ac.createGain();
+      osc.type = type;
+      osc.frequency.setValueAtTime(f0, t);
+      osc.frequency.exponentialRampToValueAtTime(Math.max(1, f1), t + dur);
+      gain.gain.setValueAtTime(vol, t);
+      gain.gain.exponentialRampToValueAtTime(0.001, t + dur);
+      osc.connect(gain).connect(master);
+      osc.start(t);
+      osc.stop(t + dur + 0.02);
+    }
+
+    /** Filtered noise burst: the filter cutoff slides from f0 to f1 (bang, rumble, crackle). */
+    function noise(dur, vol, f0, f1) {
+      if (!ac) return;
+      const t = ac.currentTime;
+      const d = Math.min(dur, 1); // The noise buffer lasts one second
+      const src = ac.createBufferSource();
+      src.buffer = noiseBuf;
+      const filter = ac.createBiquadFilter();
+      filter.type = 'lowpass';
+      filter.frequency.setValueAtTime(f0, t);
+      filter.frequency.exponentialRampToValueAtTime(f1, t + d);
+      const gain = ac.createGain();
+      gain.gain.setValueAtTime(vol, t);
+      gain.gain.exponentialRampToValueAtTime(0.001, t + d);
+      src.connect(filter).connect(gain).connect(master);
+      src.start(t);
+      src.stop(t + d + 0.02);
+    }
+
+    return {
+      init,
+      get muted() { return muted; },
+      toggleMute() {
+        muted = !muted;
+        if (master) master.gain.setTargetAtTime(muted ? 0 : TUNING.VOLUME, ac.currentTime, 0.02);
+      },
+      /** Pauses/resumes the whole audio clock (used when the tab is hidden). */
+      setSuspended(flag) { if (ac) (flag ? ac.suspend() : ac.resume()); },
+      /** Engine loudness from 0 (silent) to 1 (full throttle), smoothed over time. */
+      engine(level) { if (ac) engineGain.gain.setTargetAtTime(level * 0.15, ac.currentTime, 0.1); },
+      fire(pitch = 1) { noise(0.15, 0.5, 3000, 400); tone('square', 420 * pitch, 70 * pitch, 0.18, 0.25); },
+      explosion() { noise(0.9, 0.9, 1800, 60); },
+      hit() { noise(0.7, 1, 900, 50); tone('sawtooth', 140, 30, 0.7, 0.4); },
+      saucer(k) { tone('sine', 700, 1200, 0.2, 0.2 * k); },
+      missile(k) { tone('square', 1500, 1500, 0.05, 0.12 * k); },
+      gameOver() { tone('sawtooth', 300, 40, 1.4, 0.35); },
+    };
+  })();
+
+  // ---------------------------------------------------------------------------
+  // Game state
+  // ---------------------------------------------------------------------------
+  const input = { up: false, down: false, left: false, right: false, fire: false };
+  const KEY_MAP = {
+    KeyW: 'up', ArrowUp: 'up', KeyS: 'down', ArrowDown: 'down',
+    KeyA: 'left', ArrowLeft: 'left', KeyD: 'right', ArrowRight: 'right',
+    Space: 'fire',
+  };
+
+  let state = 'title';   // 'title' | 'play' | 'over'
+  //let score = 0, lives = 5, kills = 0, flash = 0, respawnTimer = 0;
+  let score, lives, kills, flash, respawnTimer = 0;
+  let turnRate = TUNING.TURN_RATE;
+  let saucerTimer = 0, missileTimer = 0;
+  let player, enemy, saucer, missile, obstacles, shells, particles;
+
+  const distTo = (e) => Math.hypot(e.x - player.x, e.z - player.z);
+  /** Sound/visual intensity from 1 (very close) down to 0.1 (at radar range). */
+  const proximity = (e) => Geo.clamp(1 - distTo(e) / RADAR_RANGE, 0.1, 1);
+
+  function blocked(x, z, radius) {
+    return obstacles.some((o) => Math.hypot(o.x - x, o.z - z) < o.r + radius);
+  }
+
+  function startGame() {
+    player = { x: 0, y: 1.2, z: 0, heading: 0 }; // Also used as the camera
+    score = 0; lives = 5; kills = 0; flash = 0;
+    shells = []; particles = []; obstacles = [];
+    saucer = null; missile = null;
+    saucerTimer = 8; missileTimer = 10;
+    for (let i = 0; i < 14; i++) {
+      let x, z;
+      do { // Keep the spawn area clear
+        const ang = Math.random() * TAU, d = 25 + Math.random() * 140;
+        x = Math.sin(ang) * d; z = Math.cos(ang) * d;
+      } while (Math.hypot(x, z) < 25);
+      obstacles.push({ x, z, r: 3, rot: Math.random() * TAU, model: i % 2 ? MODEL_PYRAMID : MODEL_CUBE });
+    }
+    spawnEnemy();
+    state = 'play';
+  }
+
+  function spawnEnemy() {
+    let x = 0, z = 0;
+    for (let tries = 0; tries < 30; tries++) {
+      const ang = Math.random() * TAU, d = 70 + Math.random() * 40;
+      x = Geo.clamp(player.x + Math.sin(ang) * d, -ARENA, ARENA);
+      z = Geo.clamp(player.z + Math.cos(ang) * d, -ARENA, ARENA);
+      if (!blocked(x, z, TANK_R)) break;
+    }
+    enemy = { x, z, rot: 0, cooldown: 3, type: pickTankType(kills, Math.random()) };
+  }
+
+  function spawnSaucer() {
+    // Appears on a ring around the player and crosses the area near the player's position
+    const ang = Math.random() * TAU;
+    const x = player.x + Math.sin(ang) * 100, z = player.z + Math.cos(ang) * 100;
+    const aim = Math.atan2(player.x + (Math.random() - 0.5) * 60 - x, player.z + (Math.random() - 0.5) * 60 - z);
+    saucer = {
+      x, z, y: 6, rot: 0, life: TUNING.SAUCER_LIFE, ping: 0,
+      vx: Math.sin(aim) * TUNING.SAUCER_SPEED, vz: Math.cos(aim) * TUNING.SAUCER_SPEED,
+    };
+  }
+
+  function spawnMissile() {
+    const ang = Math.random() * TAU;
+    const x = player.x + Math.sin(ang) * 85, z = player.z + Math.cos(ang) * 85;
+    missile = { x, z, y: 0.5, rot: Math.atan2(player.x - x, player.z - z), age: 0, life: TUNING.MISSILE_LIFE, beep: 0 };
+  }
+
+  /** Creates a shell in front of `from`, plays the shot sound. */
+  function fireShell(from, dir, owner) {
+    const sx = Math.sin(dir), sz = Math.cos(dir);
+    shells.push({ x: from.x + sx * 2.5, z: from.z + sz * 2.5, vx: sx * SHELL_SPEED, vz: sz * SHELL_SPEED, life: SHELL_LIFE, owner });
+    Sound.fire(owner === 'player' ? 1 : 0.6);
+  }
+
+  function explode(x, z, y = 0.8) {
+    Sound.explosion();
+    for (let i = 0; i < 30; i++) {
+      const a = Math.random() * TAU, s = 5 + Math.random() * 10;
+      particles.push({ x, y, z, vx: Math.sin(a) * s, vy: 5 + Math.random() * 10, vz: Math.cos(a) * s, life: 0.8 + Math.random() * 0.6 });
+    }
+  }
+
+  function hurtPlayer() {
+    lives--; flash = 0.6;
+    Sound.hit();
+    if (lives <= 0) { state = 'over'; Sound.engine(0); Sound.gameOver(); }
+  }
+
+  // ---------------------------------------------------------------------------
+  // Update logic
+  // ---------------------------------------------------------------------------
+  /** Moves a tank if the target spot is free. Returns true on success. */
+  function tryMove(tank, dx, dz) {
+    const nx = Geo.clamp(tank.x + dx, -ARENA, ARENA);
+    const nz = Geo.clamp(tank.z + dz, -ARENA, ARENA);
+    const other = tank === player ? enemy : player;
+    if (blocked(nx, nz, TANK_R)) return false;
+    if (other && Math.hypot(other.x - nx, other.z - nz) < TANK_R * 2) return false;
+    tank.x = nx; tank.z = nz;
+    return true;
+  }
+
+  function updatePlayer(dt) {
+    const turn = (input.right ? 1 : 0) - (input.left ? 1 : 0);
+    const move = (input.up ? 1 : 0) - (input.down ? 1 : 0);
+    player.heading = Geo.wrapAngle(player.heading + turn * turnRate * dt);
+    const step = move * TUNING.PLAYER_SPEED * dt;
+    tryMove(player, Math.sin(player.heading) * step, Math.cos(player.heading) * step);
+    Sound.engine(move || turn ? 1 : 0.4);
+    // Only one player shell may be in flight at a time
+    if (input.fire && !shells.some((s) => s.owner === 'player')) fireShell(player, player.heading, 'player');
+  }
+
+  function updateEnemy(dt) {
+    if (!enemy) {
+      respawnTimer -= dt;
+      if (respawnTimer <= 0) spawnEnemy();
+      return;
+    }
+    const spec = TANK_TYPES[enemy.type];
+    const dx = player.x - enemy.x, dz = player.z - enemy.z;
+    const dist = Math.hypot(dx, dz);
+    const target = Math.atan2(dx, dz);
+    const diff = Geo.wrapAngle(target - enemy.rot);
+    enemy.rot = Geo.turnToward(enemy.rot, target, spec.turn * dt);
+
+    if (dist > ENEMY_STANDOFF) {
+      const step = spec.speed * dt;
+      // When blocked by an obstacle, steer sideways to get around it
+      if (!tryMove(enemy, Math.sin(enemy.rot) * step, Math.cos(enemy.rot) * step)) {
+        enemy.rot = Geo.wrapAngle(enemy.rot + spec.turn * dt);
+      }
+    }
+    enemy.cooldown -= dt;
+    if (enemy.cooldown <= 0 && Math.abs(diff) < 0.12 && dist < FIRE_RANGE) {
+      fireShell(enemy, enemy.rot, 'enemy');
+      enemy.cooldown = spec.fireMin + Math.random() * spec.fireSpread;
+    }
+  }
+
+  function updateSaucer(dt) {
+    if (!saucer) {
+      if (kills < TUNING.SAUCER_FROM_KILL) return;
+      saucerTimer -= dt;
+      if (saucerTimer <= 0) { spawnSaucer(); saucerTimer = 15 + Math.random() * 10; }
+      return;
+    }
+    saucer.x += saucer.vx * dt; saucer.z += saucer.vz * dt;
+    saucer.rot += 2 * dt;
+    saucer.life -= dt;
+    saucer.ping -= dt;
+    if (saucer.ping <= 0) { Sound.saucer(proximity(saucer)); saucer.ping = 0.35; }
+    if (saucer.life <= 0 || distTo(saucer) > 160) saucer = null;
+  }
+
+  function updateMissile(dt) {
+    if (!missile) {
+      if (kills < TUNING.MISSILE_FROM_KILL) return;
+      missileTimer -= dt;
+      if (missileTimer <= 0) { spawnMissile(); missileTimer = 14 + Math.random() * 8; }
+      return;
+    }
+    // Homing: steer toward the player, limited by the turn rate (so it can be dodged)
+    const target = Math.atan2(player.x - missile.x, player.z - missile.z);
+    missile.rot = Geo.turnToward(missile.rot, target, TUNING.MISSILE_TURN * dt);
+    missile.x += Math.sin(missile.rot) * TUNING.MISSILE_SPEED * dt;
+    missile.z += Math.cos(missile.rot) * TUNING.MISSILE_SPEED * dt;
+    missile.age += dt; missile.life -= dt;
+    missile.y = 0.3 + Math.abs(Math.sin(missile.age * 5)) * 1.2; // Hopping, purely visual
+    missile.beep -= dt;
+    if (missile.beep <= 0) {
+      Sound.missile(proximity(missile));
+      missile.beep = Geo.clamp(distTo(missile) / 100, 0.1, 0.8); // Beeps faster when close
+    }
+
+    if (distTo(missile) < TANK_R + 0.5) {
+      explode(missile.x, missile.z);
+      missile = null; hurtPlayer();
+    } else if (missile.life <= 0 || blocked(missile.x, missile.z, 0)) {
+      explode(missile.x, missile.z);
+      missile = null; // Obstacles stop missiles: hide behind them
+    }
+  }
+
+  function updateShells(dt) {
+    const near = (e, s, r) => e && Math.hypot(e.x - s.x, e.z - s.z) < r;
+    for (let i = shells.length - 1; i >= 0; i--) {
+      const s = shells[i];
+      s.x += s.vx * dt; s.z += s.vz * dt; s.life -= dt;
+      let dead = s.life <= 0 || blocked(s.x, s.z, 0);
+
+      if (!dead && s.owner === 'player') {
+        // Shells travel in 2D: the saucer is hit when the shell passes under it
+        if (near(enemy, s, TANK_R)) {
+          explode(enemy.x, enemy.z);
+          score += TANK_TYPES[enemy.type].score; kills++;
+          enemy = null; respawnTimer = 2; dead = true;
+        } else if (near(saucer, s, 3)) {
+          explode(saucer.x, saucer.z, saucer.y);
+          score += 5000; saucer = null; dead = true;
+        } else if (near(missile, s, 1.5)) {
+          explode(missile.x, missile.z);
+          score += 500; missile = null; dead = true;
+        }
+      } else if (!dead && s.owner === 'enemy' && near(player, s, TANK_R)) {
+        hurtPlayer(); dead = true;
+      }
+      if (dead) shells.splice(i, 1);
+    }
+  }
+
+  function updateParticles(dt) {
+    for (const p of particles) {
+      p.vy -= 20 * dt;
+      p.x += p.vx * dt; p.y = Math.max(0, p.y + p.vy * dt); p.z += p.vz * dt;
+      p.life -= dt;
+    }
+    particles = particles.filter((p) => p.life > 0);
+  }
+
+  function update(dt) {
+    if (state === 'play') {
+      updatePlayer(dt);
+      updateEnemy(dt);
+      updateSaucer(dt);
+      updateMissile(dt);
+      updateShells(dt);
+      flash = Math.max(0, flash - dt);
+    }
+    if (state !== 'title') updateParticles(dt);
+  }
+
+  // ---------------------------------------------------------------------------
+  // Rendering
+  // ---------------------------------------------------------------------------
+  /** Draws edges between world-space vertices ({x, y, z}) in a single path. */
+  function drawWire(verts, edges, cam) {
+    const cv = verts.map((v) => Geo.toCamera(v.x, v.y, v.z, cam));
+    ctx.beginPath();
+    for (const [i, j] of edges) {
+      const seg = Geo.clipNear(cv[i], cv[j]);
+      if (!seg) continue;
+      const p = Geo.project(seg[0]), q = Geo.project(seg[1]);
+      ctx.moveTo(p.x, p.y);
+      ctx.lineTo(q.x, q.y);
+    }
+    ctx.stroke();
+  }
+
+  /** Places a model in the world (rotation + translation, optional height) and draws it. */
+  function drawModel(model, ent, cam) {
+    const dist = Math.hypot(ent.x - cam.x, ent.z - cam.z);
+    if (dist > RENDER_DIST) return;
+    ctx.globalAlpha = Math.max(0.15, 1 - dist / RENDER_DIST); // Distance fade
+    const verts = model.verts.map(([vx, vy, vz]) => {
+      const r = Geo.rotateY(vx, vz, ent.rot);
+      return { x: ent.x + r.x, y: (ent.y || 0) + vy, z: ent.z + r.z };
+    });
+    drawWire(verts, model.edges, cam);
+  }
+
+  function drawMountains(cam) {
+    const verts = [], edges = [];
+    for (let i = 0; i < MOUNTAIN_STEPS; i++) {
+      const ang = (i / MOUNTAIN_STEPS) * TAU;
+      const h = 6 + 22 * Math.abs(Math.sin(i * 0.37)) * (0.5 + 0.5 * Math.abs(Math.sin(i * 0.11 + 1)));
+      const x = cam.x + Math.sin(ang) * MOUNTAIN_DIST, z = cam.z + Math.cos(ang) * MOUNTAIN_DIST;
+      verts.push({ x, y: h, z });                         // Ridge ring
+      verts.push({ x, y: 0, z });                         // Horizon ring
+      const next = ((i + 1) % MOUNTAIN_STEPS) * 2;
+      edges.push([i * 2, next], [i * 2 + 1, next + 1]);
+    }
+    ctx.globalAlpha = 1;
+    drawWire(verts, edges, cam);
+  }
+
+  function drawParticles(cam) {
+    const verts = [], edges = [];
+    for (const p of particles) {
+      edges.push([verts.length, verts.length + 1]);
+      verts.push({ x: p.x, y: p.y, z: p.z }, { x: p.x - p.vx * 0.06, y: p.y - p.vy * 0.06, z: p.z - p.vz * 0.06 });
+    }
+    ctx.globalAlpha = 1;
+    drawWire(verts, edges, cam);
+  }
+
+  function drawRadar(t) {
+    const cx = W / 2, cy = 80, R = 60, k = R / RADAR_RANGE;
+    const blip = (x, z, alpha, size) => {
+      const p = Geo.toCamera(x, player.y, z, player); // Player-relative, heading up
+      if (Math.hypot(p.x, p.z) > RADAR_RANGE) return;
+      ctx.globalAlpha = alpha;
+      ctx.fillRect(cx + p.x * k - size / 2, cy - p.z * k - size / 2, size, size);
+    };
+    ctx.globalAlpha = 1;
+    ctx.beginPath(); ctx.arc(cx, cy, R, 0, TAU); ctx.stroke();
+    const a = ((t / 1000) * 2) % TAU; // Sweep line
+    ctx.beginPath(); ctx.moveTo(cx, cy); ctx.lineTo(cx + Math.sin(a) * R, cy - Math.cos(a) * R); ctx.stroke();
+    obstacles.forEach((o) => blip(o.x, o.z, 0.4, 3));
+    if (enemy) blip(enemy.x, enemy.z, 1, enemy.type === 'super' ? 8 : 6);
+    if (saucer) blip(saucer.x, saucer.z, 1, 4);
+    if (missile) blip(missile.x, missile.z, Math.floor(t / 150) % 2 ? 1 : 0.3, 5); // Blinks
+  }
+
+  function drawText(text, x, y, size, align = 'center') {
+    ctx.globalAlpha = 1;
+    ctx.font = `${size}px monospace`;
+    ctx.textAlign = align;
+    ctx.fillText(text, x, y);
+  }
+
+  function drawHud(t) {
+    drawRadar(t);
+    drawText(`SCORE ${score}`, 20, 30, 18, 'left');
+    drawText(`LIVES ${lives}`, W - 20, 30, 18, 'right');
+    drawText(`TURN ${turnRate.toFixed(1)} (PgUp/PgDn)   SOUND ${Sound.muted ? 'OFF' : 'ON'} (M)`, 20, H - 20, 14, 'left');
+    // Crosshair
+    ctx.globalAlpha = 0.8;
+    ctx.beginPath();
+    ctx.moveTo(W / 2 - 10, H / 2); ctx.lineTo(W / 2 + 10, H / 2);
+    ctx.moveTo(W / 2, H / 2 - 10); ctx.lineTo(W / 2, H / 2 + 10);
+    ctx.stroke();
+    if (flash > 0) { // Damage flash
+      ctx.globalAlpha = flash * 0.6;
+      ctx.fillStyle = '#ff2200';
+      ctx.fillRect(0, 0, W, H);
+      ctx.fillStyle = GREEN;
+    }
+  }
+
+  function draw(t) {
+    ctx.globalAlpha = 1;
+    ctx.fillStyle = '#000';
+    ctx.fillRect(0, 0, W, H);
+    ctx.strokeStyle = GREEN; ctx.fillStyle = GREEN; ctx.lineWidth = 1.5;
+
+    if (state === 'title') {
+      drawText('WIREFRAME TANK BATTLE', W / 2, H / 2 - 50, 36);
+      drawText('W/S or Up/Down: move   A/D or Left/Right: turn   Space: fire', W / 2, H / 2 - 10, 16);
+      drawText('PageUp/PageDown: turn sensitivity   M: sound on/off', W / 2, H / 2 + 15, 16);
+      drawText('Tanks, super tanks, saucers and homing missiles. Obstacles stop missiles.', W / 2, H / 2 + 40, 14);
+      drawText('Press ENTER to start', W / 2, H / 2 + 80, 20);
+      return;
+    }
+
+    drawMountains(player);
+    obstacles.forEach((o) => drawModel(o.model, o, player));
+    if (enemy) drawModel(TANK_TYPES[enemy.type].model, enemy, player);
+    if (saucer) drawModel(MODEL_SAUCER, { ...saucer, y: saucer.y + Math.sin(t / 300) * 0.5 }, player);
+    if (missile) drawModel(MODEL_MISSILE, missile, player);
+    shells.forEach((s) => drawModel(MODEL_SHELL, { x: s.x, z: s.z, rot: Math.atan2(s.vx, s.vz) }, player));
+    drawParticles(player);
+    drawHud(t);
+
+    if (state === 'over') {
+      drawText('GAME OVER', W / 2, H / 2, 40);
+      drawText('Press ENTER to play again', W / 2, H / 2 + 40, 18);
+    }
+  }
+
+  // ---------------------------------------------------------------------------
+  // Input and main loop
+  // ---------------------------------------------------------------------------
+  window.addEventListener('keydown', (e) => {
+    if (e.code === 'Enter' && state !== 'play') {
+      Sound.init(); // A key press is a user gesture: audio is allowed to start here
+      startGame();
+    }
+    if (e.code === 'KeyM') Sound.toggleMute();
+    if (e.code === 'PageUp' || e.code === 'PageDown') {
+      turnRate = adjustTurnRate(turnRate, e.code === 'PageUp' ? TUNING.TURN_STEP : -TUNING.TURN_STEP);
+      e.preventDefault();
+    }
+    if (KEY_MAP[e.code]) { input[KEY_MAP[e.code]] = true; e.preventDefault(); }
+  });
+  window.addEventListener('keyup', (e) => {
+    if (KEY_MAP[e.code]) input[KEY_MAP[e.code]] = false;
+  });
+  // Silence the game when the tab is in the background
+  document.addEventListener('visibilitychange', () => Sound.setSuspended(document.hidden));
+
+  let last = 0;
+  function frame(t) {
+    const dt = Math.min(0.05, (t - last) / 1000 || 0); // Clamp to survive tab switches
+    last = t;
+    update(dt);
+    draw(t);
+    requestAnimationFrame(frame);
+  }
+
+  // ---------------------------------------------------------------------------
+  // Self-tests: open the page with "?test" and read the browser console
+  // ---------------------------------------------------------------------------
+  function runTests() {
+    let failed = 0;
+    const near = (a, b) => Math.abs(a - b) < 1e-6;
+    const check = (name, ok) => { if (!ok) failed++; console[ok ? 'log' : 'error'](`${ok ? 'PASS' : 'FAIL'} - ${name}`); };
+
+    const cam = { x: 0, y: 0, z: 0, heading: 0 };
+    let p = Geo.toCamera(0, 0, 10, cam);
+    check('point straight ahead has x = 0 and z = distance', near(p.x, 0) && near(p.z, 10));
+
+    p = Geo.toCamera(10, 0, 0, { ...cam, heading: Math.PI / 2 });
+    check('after turning right 90 deg, a point on +x is straight ahead', near(p.x, 0) && near(p.z, 10));
+
+    p = Geo.toCamera(5, 0, 0, cam);
+    check('a point on +x is to the right of the camera', near(p.x, 5));
+
+    check('wrapAngle folds 3*PI into [-PI, PI]', near(Math.abs(Geo.wrapAngle(3 * Math.PI)), Math.PI));
+    check('clamp limits values', Geo.clamp(5, 0, 3) === 3 && Geo.clamp(-1, 0, 3) === 0);
+
+    const r = Geo.rotateY(0, 1, Math.PI / 2);
+    check('rotateY turns local +z toward world +x', near(r.x, 1) && near(r.z, 0));
+
+    check('segment fully behind the camera is discarded', Geo.clipNear({ x: 0, y: 0, z: -2 }, { x: 0, y: 0, z: -1 }) === null);
+    const full = Geo.clipNear({ x: 0, y: 0, z: 1 }, { x: 0, y: 0, z: 2 });
+    check('segment fully in front is kept untouched', full && full[0].z === 1 && full[1].z === 2);
+    const cut = Geo.clipNear({ x: 0, y: 0, z: -1 }, { x: 2, y: 0, z: 1 });
+    check('straddling segment is cut on the near plane', cut && near(cut[0].z, NEAR) && cut[0].x > 0);
+
+    const savedW = W, savedH = H, savedF = FOCAL;
+    W = 800; H = 600; FOCAL = 600;
+    const s = Geo.project({ x: 0, y: 0, z: 5 });
+    check('point on the optical axis projects to the screen center', near(s.x, 400) && near(s.y, 300));
+    const s2 = Geo.project({ x: 1, y: 1, z: 2 });
+    check('perspective divides by depth', near(s2.x, 400 + 300) && near(s2.y, 300 - 300));
+    W = savedW; H = savedH; FOCAL = savedF;
+
+    const m = merge(box(0, 0, 0, 1, 1, 1), pyramid(1, 1));
+    check('merge re-indexes edges of the second model', m.verts.length === 13 && m.edges[12][0] === 8);
+
+    const moved = translate(pyramid(1, 1), 0, 2, 0);
+    check('translate shifts every vertex and keeps the edges', near(moved.verts[4][1], 3) && moved.edges.length === 8);
+
+    // Homing / steering
+    check('turnToward is limited by the max step', near(Geo.turnToward(0, 1, 0.1), 0.1));
+    check('turnToward reaches a close target exactly', near(Geo.turnToward(0, 0.05, 0.1), 0.05));
+    check('turnToward takes the shortest way across +/-PI', near(Geo.turnToward(3, -3, 0.1), 3.1));
+
+    // Tuning and enemy selection
+    check('adjustTurnRate steps by 0.1', near(adjustTurnRate(1.0, 0.1), 1.1));
+    check('adjustTurnRate respects the bounds',
+      near(adjustTurnRate(TUNING.TURN_MIN, -1), TUNING.TURN_MIN) && near(adjustTurnRate(TUNING.TURN_MAX, 1), TUNING.TURN_MAX));
+    check('no super tank before the unlock threshold', pickTankType(0, 0) === 'standard');
+    check('super tank possible with a low roll after unlock', pickTankType(10, 0.1) === 'super');
+    check('standard tank with a high roll even after unlock', pickTankType(10, 0.9) === 'standard');
+
+    // Model sanity: every edge must reference existing vertices
+    const models = { MODEL_TANK, MODEL_SUPER, MODEL_SAUCER, MODEL_MISSILE, MODEL_CUBE, MODEL_PYRAMID, MODEL_SHELL };
+    for (const [name, mod] of Object.entries(models)) {
+      const ok = mod.edges.every(([a, b]) => a >= 0 && b >= 0 && a < mod.verts.length && b < mod.verts.length);
+      check(`${name} has valid edge indices`, ok);
+    }
+    check('saucer has 24 vertices and 40 edges', MODEL_SAUCER.verts.length === 24 && MODEL_SAUCER.edges.length === 40);
+
+    // Audio effects must be harmless before the audio context exists
+    let silent = true;
+    try { Sound.fire(); Sound.explosion(); Sound.engine(1); Sound.hit(); } catch (err) { silent = false; }
+    check('sound effects are no-ops before init', silent);
+
+    console.log(failed === 0 ? 'All tests passed.' : `${failed} test(s) failed.`);
+  }
+
+  if (new URLSearchParams(window.location.search).has('test')) runTests();
+
+  // Initial state so the title screen can render before the first game starts
+  obstacles = []; shells = []; particles = []; saucer = null; missile = null;
+  requestAnimationFrame(frame);
+})();
+</script>
+
+	</body>
+</html>
+<!-- [EOF] -->

@@ -1,0 +1,552 @@
+<!DOCTYPE html>
+<html lang="en-US">
+<head>
+  <meta charset="UTF-8">
+  <title>3D Maze - Toppled Pillar Generator</title>
+  <style>
+    /* Basic page layout */
+    body { background: #111; color: #ccc; font-family: monospace; margin: 1rem; }
+    canvas { display: block; background: #000; border: 1px solid #444; margin-bottom: 0.5rem; }
+    details { margin-top: 0.5rem; }
+    summary { cursor: pointer; }
+    /* Matrix text: tight line height so the 2D map keeps a square aspect */
+    #map { line-height: 1.1; letter-spacing: 0.2em; color: #8f8; }
+    #status { margin: 0.3rem 0; }
+    #message { margin: 0.3rem 0; font-weight: bold; color: #fc0; }
+    /* Graphical 2D map: crisp pixels, no smoothing */
+    #mapView { display: block; background: #000; border: 1px solid #444; image-rendering: pixelated; margin: 0.5rem 0; }
+    #playerInfo { color: #fa0; }
+  </style>
+</head>
+<body>
+  <h1>3D Maze</h1>
+  <p>Page loaded successfully. Use arrow keys or ZQSD / WASD: up = forward, down = step back, left/right = turn.</p>
+
+  <canvas id="view" width="640" height="400"></canvas>
+
+  <label>Size (odd): <input id="size" type="number" min="9" max="61" step="2" value="21"></label>
+  <label>Enemies:
+    <select id="enemyCount">
+      <option>0</option><option>1</option><option selected>2</option>
+      <option>3</option><option>4</option><option>5</option>
+    </select>
+  </label>
+  <label>Difficulty:
+    <select id="difficulty">
+      <option value="hard">Hard</option>
+      <option value="easy" selected>Easy</option>
+    </select>
+  </label>
+  <label>Enemy speed:
+    <select id="enemySpeed">
+      <option value="5">0.5 (robots)</option>
+      <option value="6">0.6</option>
+      <option value="7">0.7</option>
+      <option value="8">0.8</option>
+      <option value="9">0.9</option>
+      <option value="10">1.0</option>
+    </select>
+  </label>
+  <button id="regen">New maze</button>
+  <div id="status"></div>
+  <div id="message"></div>
+
+  <details open>
+    <summary>2D map (orange marker = player, triangle = facing direction)</summary>
+    <div id="playerInfo"></div>
+    <canvas id="mapView"></canvas>
+    <details>
+      <summary>Raw matrix (1 = block, 0 = open, arrow = player)</summary>
+      <pre id="map"></pre>
+    </details>
+  </details>
+
+  <script>
+    'use strict';
+
+    // Directions: 0 = North, 1 = East, 2 = South, 3 = West (x = column, y = row)
+    const DX = [0, 1, 0, -1];
+    const DY = [-1, 0, 1, 0];
+    const ARROWS = ['▲', '►', '▼', '◄'];
+
+    /**
+     * Toppled pillar generator. The matrix has NO outer walls: anything
+     * outside of it is treated as a wall. Rooms sit at (even, even) and
+     * pillars at (odd, odd), so (0,0) is always a valid room.
+     * @param {number} size  Matrix size (forced to an odd number).
+     * @param {function} rng Returns a float in [0, 1).
+     * @returns {number[][]} grid[y][x], 1 = block, 0 = open.
+     */
+    function generateMaze(size, rng = Math.random) {
+      if (size % 2 === 0) size += 1;
+      const grid = Array.from({ length: size }, () => new Array(size).fill(0));
+
+      for (let y = 1; y < size; y += 2) {
+        for (let x = 1; x < size; x += 2) {
+          grid[y][x] = 1; // The pillar itself
+          // Only pillars of the first row may topple northward
+          const dirs = y === 1 ? [0, 1, 2, 3] : [1, 2, 3];
+          // Keep only targets not already toppled by a previous pillar
+          const free = dirs
+            .map(d => ({ x: x + DX[d], y: y + DY[d] }))
+            .filter(c => grid[c.y][c.x] === 0);
+          // "Free" is never empty: the south target belongs to this pillar only
+          const t = free[Math.floor(rng() * free.length)];
+          grid[t.y][t.x] = 1;
+        }
+      }
+      return grid;
+    }
+
+    const EASY_BREAK_RATIO = 0.25; // Share of removable walls broken in easy mode
+
+    /**
+     * Breaks extra walls to create loops, so a blocked corridor can be bypassed.
+     * Only wall segments between two rooms are candidates (pillars are left alone,
+     * which avoids opening large empty areas).
+     * @returns {number} Number of walls broken.
+     */
+    function carveLoops(grid, ratio, rng = Math.random) {
+      let broken = 0;
+      for (let y = 0; y < grid.length; y++) {
+        for (let x = 0; x < grid.length; x++) {
+          if (grid[y][x] !== 1 || (x + y) % 2 === 0) continue; // Segments only: x + y is odd
+          // Even row: the segment sits between west/east rooms; otherwise north/south
+          const [dx, dy] = y % 2 === 0 ? [1, 0] : [0, 1];
+          const between = !isWall(grid, x - dx, y - dy) && !isWall(grid, x + dx, y + dy);
+          if (between && rng() < ratio) { grid[y][x] = 0; broken++; }
+        }
+      }
+      return broken;
+    }
+
+    /** Out-of-bounds counts as a wall, so no outer border is stored. */
+    function isWall(grid, x, y) {
+      return y < 0 || x < 0 || y >= grid.length || x >= grid.length || grid[y][x] === 1;
+    }
+
+    /**
+     * Self-test: (0,0) is open, every open cell is reachable from (0,0),
+     * and the maze is perfect (open cells = 2 * rooms - 1, i.e. a tree).
+     */
+    function selfTest(grid) {
+      const n = grid.length;
+      const seen = new Set(['0,0']);
+      const stack = [[0, 0]];
+      while (stack.length) {
+        const [x, y] = stack.pop();
+        for (let d = 0; d < 4; d++) {
+          const nx = x + DX[d], ny = y + DY[d];
+          if (!isWall(grid, nx, ny) && !seen.has(nx + ',' + ny)) {
+            seen.add(nx + ',' + ny);
+            stack.push([nx, ny]);
+          }
+        }
+      }
+      const open = grid.flat().filter(v => v === 0).length;
+      const rooms = ((n + 1) / 2) ** 2;
+      return grid[0][0] === 0 && seen.size === open && open === 2 * rooms - 1;
+    }
+
+    // ---- Rendering (grid-based raycaster) ----
+    const canvas = document.getElementById('view');
+    const ctx = canvas.getContext('2d');
+    const W = canvas.width, H = canvas.height;
+    const zbuf = new Array(W).fill(Infinity); // Wall distance per column (used to hide sprites)
+    const FOV = 0.66;      // Camera plane length (about 66 degrees)
+    const MAX_DIST = 8;    // Distance at which walls fade to black
+
+    // Ceiling and floor gradients, created once
+    const ceiling = ctx.createLinearGradient(0, 0, 0, H / 2);
+    ceiling.addColorStop(0, '#000'); ceiling.addColorStop(1, '#223');
+    const floor = ctx.createLinearGradient(0, H / 2, 0, H);
+    floor.addColorStop(0, '#210'); floor.addColorStop(1, '#000');
+
+    function render(grid, player) {
+      ctx.fillStyle = ceiling; ctx.fillRect(0, 0, W, H / 2);
+      ctx.fillStyle = floor;   ctx.fillRect(0, H / 2, W, H / 2);
+
+      const px = player.x + 0.5, py = player.y + 0.5; // Center of the cell
+      const dirX = DX[player.f], dirY = DY[player.f];
+      const planeX = -dirY * FOV, planeY = dirX * FOV; // Perpendicular to dir
+
+      for (let i = 0; i < W; i++) {
+        const camX = 2 * i / W - 1;
+        const rayX = dirX + planeX * camX;
+        const rayY = dirY + planeY * camX;
+
+        // DDA: step from cell border to cell border until a wall is hit
+        let mapX = player.x, mapY = player.y;
+        const deltaX = Math.abs(1 / rayX), deltaY = Math.abs(1 / rayY);
+        const stepX = rayX < 0 ? -1 : 1, stepY = rayY < 0 ? -1 : 1;
+        let sideX = (rayX < 0 ? px - mapX : mapX + 1 - px) * deltaX;
+        let sideY = (rayY < 0 ? py - mapY : mapY + 1 - py) * deltaY;
+        let side = 0;
+
+        while (!isWall(grid, mapX, mapY)) {
+          if (sideX < sideY) { sideX += deltaX; mapX += stepX; side = 0; }
+          else               { sideY += deltaY; mapY += stepY; side = 1; }
+        }
+        // Perpendicular distance (avoids the fisheye effect)
+        const dist = side === 0 ? sideX - deltaX : sideY - deltaY;
+
+        zbuf[i] = dist;
+        const lineH = H / dist;
+        const light = Math.max(0, 1 - dist / MAX_DIST) * (side ? 0.7 : 1);
+        // The ray came from the cell before the wall; the exit is one precise face of one wall
+        const prevX = side === 0 ? mapX - stepX : mapX;
+        const prevY = side === 0 ? mapY : mapY - stepY;
+        const isExit = prevX === exit.x && prevY === exit.y &&
+                       mapX === exit.x + DX[exit.d] && mapY === exit.y + DY[exit.d];
+        const [r, g, b] = isExit ? [255, 200, 0] : [60, 220, 90];
+        ctx.fillStyle = `rgb(${Math.round(r * light)},${Math.round(g * light)},${Math.round(b * light)})`;
+        ctx.fillRect(i, (H - lineH) / 2, 1, lineH);
+      }
+      drawEnemies(px, py, dirX, dirY, planeX, planeY);
+      drawOverlay();
+    }
+
+    /**
+     * Draws enemies as billboard sprites. The enemy offset is decomposed on the
+     * camera basis (dir, plane): depth along dir, lateral offset along plane.
+     */
+    function drawEnemies(px, py, dirX, dirY, planeX, planeY) {
+      const det = dirX * planeY - dirY * planeX;
+      enemies
+        .map(e => {
+          const sx = e.x + 0.5 - px, sy = e.y + 0.5 - py;
+          const depth = (sx * planeY - sy * planeX) / det;
+          const lateral = (dirX * sy - dirY * sx) / det;
+          return { depth, screenX: (W / 2) * (1 + lateral / depth) };
+        })
+        .filter(s => s.depth > 0.2)
+        .sort((a, b) => b.depth - a.depth) // Far to near (painter's algorithm)
+        .forEach(({ depth, screenX }) => {
+          const h = 0.6 * H / depth;                       // Sprite height in pixels
+          const halfW = 0.25 * W / (2 * FOV * depth);      // Half width: 0.5 world unit wide
+          const top = H / 2 + H / (2 * depth) - h;         // Feet on the floor line
+          const shade = Math.max(0.2, 1 - depth / MAX_DIST);
+          for (let x = Math.max(0, Math.floor(screenX - halfW)); x <= Math.min(W - 1, Math.ceil(screenX + halfW)); x++) {
+            if (depth >= zbuf[x]) continue;               // Hidden behind a wall
+            ctx.fillStyle = `rgb(${Math.round(230 * shade)},${Math.round(30 * shade)},${Math.round(30 * shade)})`;
+            ctx.fillRect(x, top, 1, h);
+            const rel = Math.abs(x - screenX) / halfW;    // 0 = center, 1 = edge
+            if (rel > 0.2 && rel < 0.6) {                 // Two eyes
+              ctx.fillStyle = '#ff0';
+              ctx.fillRect(x, top + 0.2 * h, 1, 0.12 * h);
+            }
+          }
+        });
+    }
+
+    /** Dims the 3D view and prints the end-of-game text. */
+    function drawOverlay() {
+      if (state === 'playing') return;
+      ctx.fillStyle = 'rgba(0,0,0,0.6)';
+      ctx.fillRect(0, 0, W, H);
+      ctx.fillStyle = state === 'won' ? '#fc0' : '#f33';
+      ctx.font = 'bold 40px monospace';
+      ctx.textAlign = 'center';
+      ctx.fillText(state === 'won' ? 'YOU ESCAPED!' : 'CAUGHT!', W / 2, H / 2);
+    }
+
+    /** Text version of the matrix, with the player shown as an arrow. */
+    function renderMap(grid, player) {
+      document.getElementById('map').textContent = grid
+        .map((row, y) => row
+          .map((v, x) => (x === player.x && y === player.y ? ARROWS[player.f] : v))
+          .join(''))
+        .join('\n');
+    }
+
+    // ---- Graphical 2D map ----
+    const MAP_CELL = 12; // Size of one cell in pixels
+    const FACING_NAMES = ['North', 'East', 'South', 'West'];
+    const mapCanvas = document.getElementById('mapView');
+    const mapCtx = mapCanvas.getContext('2d');
+
+    /** Draws the whole grid, then the player as a dot with a facing triangle. */
+    function drawMap(grid, player) {
+      const n = grid.length;
+      mapCanvas.width = mapCanvas.height = n * MAP_CELL; // Also clears the canvas
+
+      for (let y = 0; y < n; y++) {
+        for (let x = 0; x < n; x++) {
+          mapCtx.fillStyle = grid[y][x] === 1 ? '#2a6' : '#111';
+          mapCtx.fillRect(x * MAP_CELL, y * MAP_CELL, MAP_CELL, MAP_CELL);
+        }
+      }
+
+      // Exit: gold line on the wall face, drawn on the border of the open cell
+      const ex = (exit.x + 0.5 + DX[exit.d] * 0.5) * MAP_CELL;
+      const ey = (exit.y + 0.5 + DY[exit.d] * 0.5) * MAP_CELL;
+      const hx = Math.abs(DY[exit.d]) * MAP_CELL / 2;  // Line is perpendicular to the exit direction
+      const hy = Math.abs(DX[exit.d]) * MAP_CELL / 2;
+      mapCtx.strokeStyle = '#fc0';
+      mapCtx.lineWidth = 3;
+      mapCtx.beginPath();
+      mapCtx.moveTo(ex - hx, ey - hy);
+      mapCtx.lineTo(ex + hx, ey + hy);
+      mapCtx.stroke();
+
+      // Enemies: red dots
+      mapCtx.fillStyle = '#f33';
+      enemies.forEach(e => {
+        mapCtx.beginPath();
+        mapCtx.arc((e.x + 0.5) * MAP_CELL, (e.y + 0.5) * MAP_CELL, MAP_CELL * 0.3, 0, 2 * Math.PI);
+        mapCtx.fill();
+      });
+
+      // Player: move the origin to the cell center, rotate by 90 degrees per facing step
+      mapCtx.save();
+      mapCtx.translate((player.x + 0.5) * MAP_CELL, (player.y + 0.5) * MAP_CELL);
+      mapCtx.rotate(player.f * Math.PI / 2); // Facing 0 (North) points up
+      mapCtx.fillStyle = '#fa0';
+      mapCtx.beginPath();
+      mapCtx.moveTo(0, -MAP_CELL * 0.45);                 // Tip (looking direction)
+      mapCtx.lineTo(MAP_CELL * 0.35, MAP_CELL * 0.35);    // Bottom right
+      mapCtx.lineTo(-MAP_CELL * 0.35, MAP_CELL * 0.35);   // Bottom left
+      mapCtx.closePath();
+      mapCtx.fill();
+      mapCtx.restore();
+
+      document.getElementById('playerInfo').textContent =
+        `Position: (${player.x}, ${player.y}) - Facing: ${FACING_NAMES[player.f]}`;
+    }
+
+    // ---- Exit and enemies ----
+    const ENEMY_MIN_DIST = 10; // Minimum path distance from the start for enemy spawns
+    const SPEED_UNIT = 10;       // Speed is stored in tenths: 5 = 0.5 move per player action, 10 = 1.0
+
+    /** Chase speed in tenths of a move per player action, read from the UI. */
+    function enemySpeed() {
+      return parseInt(document.getElementById('enemySpeed').value, 10) || SPEED_UNIT;
+    }
+
+    /** Breadth-first search: path length to every open cell (-1 = unreachable or wall). */
+    function distancesFrom(grid, sx, sy) {
+      const n = grid.length;
+      const dist = new Array(n * n).fill(-1);
+      dist[sy * n + sx] = 0;
+      const queue = [[sx, sy]];
+      for (let q = 0; q < queue.length; q++) {
+        const [x, y] = queue[q];
+        for (let d = 0; d < 4; d++) {
+          const nx = x + DX[d], ny = y + DY[d];
+          if (!isWall(grid, nx, ny) && dist[ny * n + nx] === -1) {
+            dist[ny * n + nx] = dist[y * n + x] + 1;
+            queue.push([nx, ny]);
+          }
+        }
+      }
+      return dist;
+    }
+
+    /** Zone of a cell: 0 = top-left, 1 = top-right, 2 = bottom-left, 3 = bottom-right. */
+    function zoneOf(n, x, y) {
+      return (x < n / 2 ? 0 : 1) + (y < n / 2 ? 0 : 2);
+    }
+
+    /**
+     * Returns the set (keys y * n + x) of wall cells connected, through
+     * 4-neighbors, to a wall cell of the outer ring. A wall follower hugging
+     * the outer boundary can only ever touch these walls. Any other wall
+     * group is an "island" (it was cut off from the border by broken walls).
+     */
+    function wallsLinkedToBorder(grid) {
+      const n = grid.length;
+      const linked = new Set();
+      const stack = [];
+      for (let i = 0; i < n; i++) {
+        for (const [x, y] of [[i, 0], [i, n - 1], [0, i], [n - 1, i]]) {
+          if (grid[y][x] === 1 && !linked.has(y * n + x)) { linked.add(y * n + x); stack.push([x, y]); }
+        }
+      }
+      while (stack.length) {
+        const [x, y] = stack.pop();
+        for (let d = 0; d < 4; d++) {
+          const nx = x + DX[d], ny = y + DY[d];
+          if (isWall(grid, nx, ny) && nx >= 0 && ny >= 0 && nx < n && ny < n && !linked.has(ny * n + nx)) {
+            linked.add(ny * n + nx);
+            stack.push([nx, ny]);
+          }
+        }
+      }
+      return linked;
+    }
+
+    /**
+     * Exit = a random wall face on an interior cell (the outer ring is forbidden)
+     * located in one of the 3 zones that do NOT contain the start.
+     * Candidates on an island wall are preferred: a left-hand or right-hand
+     * wall follower can never reach them, which shows the flaw of that strategy.
+     * (Needs a maze of size 9 or more, so the 3 other zones always offer a face.)
+     * @returns {{x:number, y:number, d:number, island:boolean}}
+     */
+    function pickExit(grid, start) {
+      const n = grid.length;
+      const linked = wallsLinkedToBorder(grid);
+      const startZone = zoneOf(n, start.x, start.y);
+      const all = [], islands = [];
+      for (let y = 1; y < n - 1; y++) {
+        for (let x = 1; x < n - 1; x++) {
+          if (grid[y][x] === 1 || zoneOf(n, x, y) === startZone) continue;
+          for (let d = 0; d < 4; d++) {
+            const wx = x + DX[d], wy = y + DY[d]; // Interior cell: this neighbor is inside the matrix
+            if (grid[wy][wx] !== 1) continue;
+            all.push({ x, y, d });
+            if (!linked.has(wy * n + wx)) islands.push({ x, y, d });
+          }
+        }
+      }
+      const pool = islands.length ? islands : all;
+      const pick = pool[Math.floor(Math.random() * pool.length)];
+      return { ...pick, island: islands.length > 0 };
+    }
+
+    /** Places `count` enemies on distinct open cells far from the start. */
+    function spawnEnemies(grid, dist, count) {
+      const n = grid.length;
+      const minDist = Math.max(1, Math.min(ENEMY_MIN_DIST, Math.floor(Math.max(...dist) / 2)));
+      const candidates = [];
+      dist.forEach((v, i) => { if (v >= minDist) candidates.push(i); });
+      const result = [];
+      while (result.length < count && candidates.length) {
+        const i = candidates.splice(Math.floor(Math.random() * candidates.length), 1)[0];
+        result.push({ x: i % n, y: Math.floor(i / n), d: undefined, acc: 0 });
+      }
+      return result;
+    }
+
+    /** Direction from `from` to `to` if they share a row/column with no wall between, else -1. */
+    function directionIfSeen(from, to) {
+      let d;
+      if (from.y === to.y && from.x !== to.x) d = to.x > from.x ? 1 : 3;
+      else if (from.x === to.x && from.y !== to.y) d = to.y > from.y ? 2 : 0;
+      else return -1;
+      for (let x = from.x + DX[d], y = from.y + DY[d]; x !== to.x || y !== to.y; x += DX[d], y += DY[d]) {
+        if (isWall(grid, x, y)) return -1;
+      }
+      return d;
+    }
+
+    function checkCaught() {
+      if (enemies.some(e => e.x === player.x && e.y === player.y)) state = 'lost';
+    }
+
+    /**
+     * Random patrol step: pick a random open neighbor, avoiding a U-turn
+     * unless the enemy is in a dead end. `e.d` remembers the last direction.
+     */
+    function patrol(e) {
+      const open = [0, 1, 2, 3].filter(d => !isWall(grid, e.x + DX[d], e.y + DY[d]));
+      const forward = open.filter(d => e.d === undefined || d !== (e.d + 2) % 4);
+      const choices = forward.length ? forward : open;
+      if (!choices.length) return; // Cannot happen in a connected maze, kept as a guard
+      e.d = choices[Math.floor(Math.random() * choices.length)];
+      e.x += DX[e.d]; e.y += DY[e.d];
+    }
+
+    /**
+     * One enemy step, called after every player action (move or turn).
+     * - Player not in sight: random patrol, one cell per action.
+     * - Every enemy has ONE fixed speed, whether it patrols or chases. Each
+     *   action adds `speed` to the enemy's accumulator; a move costs
+     *   SPEED_UNIT. Integer maths, so 0.5 moves every 2 actions, 0.6 moves
+     *   3 times out of 5, and so on.
+     * - Player in sight: chase. Otherwise: patrol at random.
+     */
+    function enemyStep() {
+      if (state !== 'playing') return;
+      enemies.forEach(e => {
+        const d = directionIfSeen(e, player);
+        // The speed gate applies to ALL movement, patrol and chase alike
+        e.acc += enemySpeed();
+        if (e.acc < SPEED_UNIT) return; // Not enough movement points yet: no move this action
+        e.acc -= SPEED_UNIT;
+        if (d < 0) { patrol(e); return; }
+        e.d = d;
+        e.x += DX[d]; e.y += DY[d];
+      });
+      checkCaught();
+    }
+
+    function updateMessage() {
+      const text = {
+        playing: `Find the gold wall face and walk into it. ${enemySpeed() === 5 ? 'Robots' : 'Enemies'}: ${enemies.length} (they patrol at random and chase you on sight, always at speed ${enemySpeed() / SPEED_UNIT})`,
+        won: 'You escaped! Press "New maze" to play again.',
+        lost: 'An enemy caught you. Press "New maze" to retry.'
+      };
+      document.getElementById('message').textContent = text[state];
+    }
+
+    // ---- Game state and controls ----
+    let grid, player, exit, enemies = [], state = 'playing'; // state: playing | won | lost
+
+    function newGame() {
+      const size = parseInt(document.getElementById('size').value, 10) || 21;
+      grid = generateMaze(Math.min(Math.max(size, 9), 61));
+      // Self-test first: it checks the perfect maze, before any extra wall is broken
+      const testOk = selfTest(grid);
+      const easy = document.getElementById('difficulty').value === 'easy';
+      const broken = easy ? carveLoops(grid, EASY_BREAK_RATIO) : 0;
+      // Start in one of the 4 corners (all are rooms: the size is odd), facing an open direction
+      const last = grid.length - 1;
+      const corners = [[0, 0], [last, 0], [0, last], [last, last]];
+      const [sx, sy] = corners[Math.floor(Math.random() * corners.length)];
+      player = { x: sx, y: sy, f: [0, 1, 2, 3].find(d => !isWall(grid, sx + DX[d], sy + DY[d])) };
+      state = 'playing';
+      const dist = distancesFrom(grid, sx, sy);
+      exit = pickExit(grid, { x: sx, y: sy });
+      enemies = spawnEnemies(grid, dist, parseInt(document.getElementById('enemyCount').value, 10) || 0);
+      document.getElementById('status').textContent =
+        `Size ${grid.length}x${grid.length} - self-test: ${testOk ? 'OK' : 'FAILED'} - ` +
+        (easy ? `easy (${broken} extra walls broken)` : 'hard (perfect maze)') +
+        ` - exit: ${exit.island ? 'on an ISLAND wall (a wall follower never reaches it)' : 'on a wall attached to the border'}`;
+      refresh();
+    }
+
+    function refresh() { render(grid, player); drawMap(grid, player); renderMap(grid, player); updateMessage(); }
+
+    /** Moves one cell. Returns false when nothing happened (wall or game over), so no turn is spent. */
+    function move(step) {
+      const f = step > 0 ? player.f : (player.f + 2) % 4;
+      const nx = player.x + DX[f], ny = player.y + DY[f];
+      if (state !== 'playing') return false;
+      // Walking forward into the exit face wins the game
+      if (step > 0 && player.x === exit.x && player.y === exit.y && f === exit.d) { state = 'won'; return true; }
+      if (isWall(grid, nx, ny)) return false; // Bumping into a wall does not cost a turn
+      player.x = nx; player.y = ny;
+      checkCaught();
+      return true;
+    }
+
+    const KEYS = {
+      ArrowUp: () => move(1),   z: () => move(1),   w: () => move(1),
+      ArrowDown: () => move(-1), s: () => move(-1),
+      ArrowLeft: () => { player.f = (player.f + 3) % 4; },
+      q: () => { player.f = (player.f + 3) % 4; },  a: () => { player.f = (player.f + 3) % 4; },
+      ArrowRight: () => { player.f = (player.f + 1) % 4; },
+      d: () => { player.f = (player.f + 1) % 4; }
+    };
+
+    document.addEventListener('keydown', e => {
+      if (['INPUT', 'SELECT'].includes(e.target.tagName)) return; // Do not hijack form fields
+      const action = KEYS[e.key];
+      if (action) {
+        e.preventDefault();
+        // Every action except a blocked move (false) lets the enemies play one step
+        if (action() !== false) enemyStep();
+        refresh();
+      }
+    });
+    document.getElementById('regen').addEventListener('click', newGame);
+
+    // Changing a setting regenerates the maze; blur so the arrow keys go back to the game
+    ['enemyCount', 'difficulty', 'enemySpeed'].forEach(id =>
+      document.getElementById(id).addEventListener('change', e => { e.target.blur(); newGame(); }));
+    newGame();
+  </script>
+</body>
+</html>
+<!-- [EOF] -->

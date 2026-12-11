@@ -1,0 +1,864 @@
+
+<!DOCTYPE html>
+<html lang="en-US">
+<head>
+  <meta charset="UTF-8">
+  <title>Dungeon crawler</title>
+  <style>
+    /* Dark theme, three columns: stats | map | inventory */
+    body { margin: 0; background: #111; color: #ddd; font-family: monospace; }
+    #layout { display: flex; justify-content: center; align-items: flex-start; gap: 12px; padding: 8px; flex-wrap: wrap; }
+    aside { width: 200px; background: #1b1b24; border: 1px solid #333; padding: 8px; box-sizing: border-box; }
+    aside h2 { margin: 0 0 6px; font-size: 14px; color: #4fc3f7; text-transform: uppercase; }
+    main { text-align: center; width: min-content; } /* Width follows the map canvas */
+    .spaced { margin-top: 12px; }
+    #minimap { margin: 0; }
+    canvas { background: #000; display: block; margin: 6px 0; }
+    #hud { padding: 4px; }
+
+    /* Stats panel */
+    .bar { height: 10px; background: #400; margin-bottom: 8px; }
+    #hp-bar { height: 100%; background: #e53935; width: 100%; }
+    dl { margin: 0; display: grid; grid-template-columns: auto 1fr; gap: 2px 8px; }
+    dt { color: #999; }
+    dd { margin: 0; text-align: right; }
+
+    /* Inventory panel */
+    aside button { display: block; width: 100%; margin-bottom: 4px; padding: 4px; text-align: left;
+                   background: #2a2a38; color: #ddd; border: 1px solid #444; font: inherit; cursor: pointer; }
+    aside button:hover:not(:disabled) { background: #3a3a50; }
+    aside button:disabled { color: #666; cursor: default; }
+    #bag { list-style: none; margin: 0; padding: 0; }
+    .hint { color: #888; font-size: 11px; }
+    .bag-row { display: flex; gap: 4px; }
+    .bag-row button { margin-bottom: 4px; }
+    .bag-row .drop { width: auto; flex: none; text-align: center; color: #ef9a9a; }
+
+    /* Message log */
+    #log { width: 100%; height: 96px; text-align: left; background: #1b1b24; padding: 4px 8px; box-sizing: border-box; overflow: hidden; }
+    #log div:last-child { color: #fff; }
+	
+	/* Main header */
+	#gameName {
+		display:block;
+		text-align:center;
+		color: white;
+		font-size:3em;
+		font-weight:bold;
+	}
+	
+	details { display:block; text-align:left;}
+	details summary {font-size: 2em;}
+  </style>
+</head>
+<body>
+
+	<header>
+		<span id="gameName">Tomb Crawler</span>
+		<!-- Seed bar: unstyled on purpose, the design comes later. Enter in the field also restarts. -->
+		<form id="seed-form">
+			<label for="seed-input">Seed</label>
+			<input id="seed-input" type="number" min="0" max="2147483647" step="1" required>
+			<button type="submit">Restart</button>
+		</form>
+	</header>
+
+
+  <div id="layout">
+    <aside id="stats" aria-label="Player stats">
+      <h2>Hero</h2>
+      <div class="bar"><div id="hp-bar"></div></div>
+      <dl id="stat-list"></dl>
+      <h2 class="spaced">Map</h2>
+      <canvas id="minimap" aria-label="Minimap"></canvas>
+    </aside>
+
+    <main>
+      <div id="hud">Arrows / WASD to move or attack, walk into a chest to open it, Space to wait, R to restart after death.</div>
+      <canvas id="map"></canvas>
+      <div id="log"></div>
+	  <details>
+		<summary>Your story</summary>
+		<p>Your have been arrested by some guards in a tavern.</p>
+		<p>You have been define as gulty for something you don't understand.</p>
+		<p>They take everything from you.</p>
+		<p>They send you in the Tomb of the Ancient, your mission, found the Ark to be free.</p>
+	  </details>
+    </main>
+
+    <aside id="inventory" aria-label="Inventory and equipment">
+      <h2>Equipment</h2>
+      <div id="equipment"></div>
+      <h2 id="bag-title">Inventory</h2>
+      <ul id="bag"></ul>
+      <p class="hint">Click a bag item to equip it or drink it. Click an equipped slot to take it off. Click Drop to leave an item on the floor (costs a turn).</p>
+    </aside>
+  </div>
+
+  <script>
+    // ---------- Constants ----------
+    const WALL = 0;
+    const FLOOR = 1;
+    const MAP_W = 60;              // Dungeon width in tiles
+    const MAP_H = 40;              // Dungeon height in tiles
+    const VIEW_COLS = 31;          // Tiles visible horizontally (odd, so the player sits in the middle)
+    const VIEW_ROWS = 21;          // Tiles visible vertically (odd, for the same reason)
+    const MINI = 2;                // Minimap pixels per tile, whatever TILE is
+    const TILE = 24;               // Pixel size of one tile
+    const BAG_CAPACITY = 8;        // Max items in the inventory
+    const SLOTS = ['weapon', 'helmet', 'armor', 'shield']; // Display order of the equipment panel
+    const VIEW_RANGE = 8;          // Monsters notice the player within this distance
+    const DROP_RADIUS = 2;         // How far from the player a dropped item may land
+
+    // ---------- Data catalogs ----------
+    const POTION = { name: 'Healing potion', slot: 'potion', heal: 15 };
+
+    // Equipment found on the floor; minDepth unlocks the better pieces
+    const GEAR = [
+      { name: 'Rusty dagger',  slot: 'weapon', atk: 1, def: 0, minDepth: 1 },
+      { name: 'Short sword',   slot: 'weapon', atk: 2, def: 0, minDepth: 1 },
+	  { name: 'Long sword',   slot: 'weapon', atk: 3, def: 0, minDepth: 2 },
+      { name: 'Battle axe',    slot: 'weapon', atk: 4, def: 0, minDepth: 4 },
+      { name: 'Leather helmet', slot: 'helmet', atk: 0, def: 1, minDepth: 1 },
+      { name: 'Iron helmet',    slot: 'helmet', atk: 0, def: 2, minDepth: 3 },
+      { name: 'Leather armor', slot: 'armor',  atk: 0, def: 1, minDepth: 1 },
+      { name: 'Chainmail',     slot: 'armor',  atk: 0, def: 3, minDepth: 3 },
+      { name: 'Wooden shield', slot: 'shield', atk: 0, def: 1, minDepth: 1 },
+      { name: 'Iron shield',   slot: 'shield', atk: 0, def: 2, minDepth: 2 },
+    ];
+
+    const MONSTERS = [
+      { name: 'Rat',    hp: 6,  atk: 3, def: 0, xp: 4,  minDepth: 1 },
+	  { name: 'Spider',    hp: 6,  atk: 3, def: 0, xp: 4,  minDepth: 1 },
+      { name: 'Goblin', hp: 10, atk: 4, def: 1, xp: 7,  minDepth: 1 },
+      { name: 'Orc',    hp: 18, atk: 6, def: 2, xp: 14, minDepth: 2 },
+      { name: 'Troll',  hp: 30, atk: 9, def: 3, xp: 25, minDepth: 4 },
+    ];
+
+    // ---------- Seeded random generator (mulberry32) ----------
+    function createRng(seed) {
+      let a = seed >>> 0;
+      return function () {
+        a = (a + 0x6D2B79F5) >>> 0;
+        let t = a;
+        t = Math.imul(t ^ (t >>> 15), t | 1);
+        t ^= t + Math.imul(t ^ (t >>> 7), t | 61);
+        return ((t ^ (t >>> 14)) >>> 0) / 4294967296;
+      };
+    }
+
+    // ---------- Geometry helpers ----------
+    const center = (r) => ({ x: Math.floor(r.x + r.w / 2), y: Math.floor(r.y + r.h / 2) });
+
+    // True if two rooms overlap, keeping at least `pad` tiles between them
+    function overlaps(a, b, pad = 1) {
+      return a.x - pad < b.x + b.w && a.x + a.w + pad > b.x &&
+             a.y - pad < b.y + b.h && a.y + a.h + pad > b.y;
+    }
+
+    // ---------- Dungeon generation ----------
+    function generateDungeon({ seed = 1, width = MAP_W, height = MAP_H, maxRooms = 12, minSize = 4, maxSize = 10 } = {}) {
+      const rand = createRng(seed);
+      const randInt = (min, max) => min + Math.floor(rand() * (max - min + 1));
+
+      const grid = new Uint8Array(width * height);               // WALL or FLOOR
+      const regionOf = new Int16Array(width * height).fill(-1);  // Region id per tile
+      const regions = [];                                         // regions[id] = list of tile indexes
+      const rooms = [];
+
+      // Carve one tile and attach it to a region (already carved tiles keep their region)
+      const carve = (x, y, id) => {
+        const i = y * width + x;
+        if (grid[i] === FLOOR) return;
+        grid[i] = FLOOR;
+        regionOf[i] = id;
+        regions[id].push(i);
+      };
+
+      // Rejection sampling: draw a random room, drop it if it touches another one
+      for (let tries = 0; tries < maxRooms * 20 && rooms.length < maxRooms; tries++) {
+        const w = randInt(minSize, maxSize);
+        const h = randInt(minSize, maxSize);
+        const room = { x: randInt(1, width - w - 1), y: randInt(1, height - h - 1), w, h };
+        if (rooms.some((r) => overlaps(room, r))) continue;
+
+        const id = regions.length;
+        regions.push([]);
+        room.regionId = id;
+        rooms.push(room);
+        for (let y = room.y; y < room.y + room.h; y++)
+          for (let x = room.x; x < room.x + room.w; x++) carve(x, y, id);
+      }
+
+      // Corridors: L-shaped link between each room and the previous one
+      for (let i = 1; i < rooms.length; i++) {
+        const a = center(rooms[i - 1]);
+        const b = center(rooms[i]);
+        const id = regions.length;
+        regions.push([]);
+        const horizontalFirst = rand() < 0.5;
+        const corner = horizontalFirst ? { x: b.x, y: a.y } : { x: a.x, y: b.y };
+        carveLine(a, corner, id, carve);
+        carveLine(corner, b, id, carve);
+      }
+
+      return { width, height, grid, regionOf, regions, rooms,
+               entrance: rooms[0], exit: rooms[rooms.length - 1] };
+    }
+
+    // Carve a straight horizontal or vertical line between two points
+    function carveLine(from, to, id, carve) {
+      const dx = Math.sign(to.x - from.x);
+      const dy = Math.sign(to.y - from.y);
+      let { x, y } = from;
+      carve(x, y, id);
+      while (x !== to.x || y !== to.y) {
+        x += dx; y += dy;
+        carve(x, y, id);
+      }
+    }
+
+    // ---------- Population: monsters and loot ----------
+    // Uses its own seeded generator so the room layout never changes when we tweak monsters
+    function populateDungeon(dungeon, depth, startTile, exitTile) {
+      let rand = createRng(runSeed + depth * 104729 + 7); // Reassigned below so chests get their own sequence
+      const randInt = (min, max) => min + Math.floor(rand() * (max - min + 1));
+      const pick = (list) => list[Math.floor(rand() * list.length)];
+
+      const taken = new Set([startTile.y * dungeon.width + startTile.x,
+                             exitTile.y * dungeon.width + exitTile.x]);
+      const monsters = [];
+      const items = [];
+
+      // Find a free tile inside a room (null if unlucky after a few tries)
+      const freeTile = (room) => {
+        for (let t = 0; t < 10; t++) {
+          const x = randInt(room.x, room.x + room.w - 1);
+          const y = randInt(room.y, room.y + room.h - 1);
+          const i = y * dungeon.width + x;
+          if (!taken.has(i)) { taken.add(i); return { x, y }; }
+        }
+        return null;
+      };
+
+      // One random piece of gear allowed at this depth
+      const rollGear = () => ({ ...pick(GEAR.filter((g) => g.minDepth <= depth)) });
+
+      // Weighted loot roll: gold 40%, potion 25%, equipment 35%
+      const rollLoot = () => {
+        const r = rand();
+        if (r < 0.4) return { kind: 'gold', amount: randInt(5, 15) * depth };
+        if (r < 0.65) return { kind: 'loot', loot: { ...POTION } };
+        return { kind: 'loot', loot: rollGear() };
+      };
+
+      const available = MONSTERS.filter((m) => m.minDepth <= depth);
+
+      for (const room of dungeon.rooms) {
+        if (room === dungeon.entrance) continue; // The entrance room stays safe
+
+        const count = randInt(0, 2) + (depth >= 4 ? 1 : 0);
+        for (let k = 0; k < count; k++) {
+          const pos = freeTile(room);
+          if (!pos) break;
+          const tpl = pick(available);
+          // Monsters get tougher with depth
+          const hp = tpl.hp + (depth - 1) * 2;
+          monsters.push({ name: tpl.name, ...pos, hp, maxHp: hp,
+                          atk: tpl.atk + Math.floor((depth - 1) / 2), def: tpl.def, xp: tpl.xp });
+        }
+
+        if (rand() < 0.6) {
+          const pos = freeTile(room);
+          if (pos) items.push({ ...pos, ...rollLoot() });
+        }
+      }
+      // Chests use their own generator, so monsters and floor loot keep their positions.
+      // They sit in the room interior (never on the border) so they can never block a corridor mouth.
+      rand = createRng(runSeed + depth * 15485863 + 3);
+      const chests = [];
+      for (const room of dungeon.rooms) {
+        if (room === dungeon.entrance || rand() >= 0.35) continue;
+        const pos = freeTile({ x: room.x + 1, y: room.y + 1, w: room.w - 2, h: room.h - 2 });
+        if (!pos) continue;
+        chests.push({ ...pos, opened: false, gold: randInt(10, 25) * depth,
+                      loot: rand() < 0.3 ? { ...POTION } : rollGear() });
+      }
+      return { monsters, items, chests };
+    }
+
+    // ---------- Player ----------
+    function newPlayer() {
+      return {
+        x: 0, y: 0,
+        hp: 30, maxHp: 30,
+        baseAtk: 5, baseDef: 1,
+        level: 1, xp: 0, gold: 0,
+        inventory: [],
+        // Built from SLOTS so the slot list lives in one place only
+        equipment: Object.fromEntries(SLOTS.map((slot) => [slot, null])),
+      };
+    }
+
+    // Derived stats: base value plus the bonus of every equipped item
+    const equipBonus = (p, stat) => SLOTS.reduce((sum, s) => sum + (p.equipment[s] ? p.equipment[s][stat] : 0), 0);
+    const totalAtk = (p) => p.baseAtk + equipBonus(p, 'atk');
+    const totalDef = (p) => p.baseDef + equipBonus(p, 'def');
+    const xpToNext = (level) => level * 10;
+
+    // ---------- Message log ----------
+    function logMsg(state, text) {
+      state.log.push(text);
+      if (state.log.length > 50) state.log.shift();
+    }
+
+    // ---------- Fog of war ----------
+    // Reveal every tile of a region plus its 8 neighbors (so walls show up)
+    function revealRegion(state, regionId) {
+      if (regionId < 0 || state.revealedRegions.has(regionId)) return;
+      state.revealedRegions.add(regionId);
+      const { width, height } = state.dungeon;
+      for (const i of state.dungeon.regions[regionId]) {
+        const cx = i % width, cy = Math.floor(i / width);
+        for (let dy = -1; dy <= 1; dy++)
+          for (let dx = -1; dx <= 1; dx++) {
+            const nx = cx + dx, ny = cy + dy;
+            if (nx >= 0 && ny >= 0 && nx < width && ny < height) state.visible[ny * width + nx] = 1;
+          }
+      }
+    }
+
+    // ---------- Game state ----------
+    // The player object is carried over from one dungeon to the next
+    function createState(depth, player = newPlayer()) {
+      const dungeon = generateDungeon({ seed: runSeed + depth * 7919 + 13 });
+      const start = center(dungeon.entrance);
+      const exitTile = center(dungeon.exit);
+      player.x = start.x;
+      player.y = start.y;
+      const { monsters, items, chests } = populateDungeon(dungeon, depth, start, exitTile);
+      const state = {
+        depth, dungeon, player, exitTile, monsters, items, chests,
+        visible: new Uint8Array(dungeon.width * dungeon.height),
+        revealedRegions: new Set(),
+        log: [],
+        dead: false,
+      };
+      revealRegion(state, dungeon.regionOf[start.y * dungeon.width + start.x]);
+      logMsg(state, `You enter depth ${depth}.`);
+      return state;
+    }
+
+    const monsterAt = (state, x, y) => state.monsters.find((m) => m.x === x && m.y === y);
+    const chestAt = (state, x, y) => state.chests.find((c) => c.x === x && c.y === y);
+
+    // ---------- Combat ----------
+    // Damage is attack minus defense, never below 1
+    const rollDamage = (attacker, defender) => Math.max(1, attacker.atk - defender.def);
+
+    function gainXp(state, amount) {
+      const p = state.player;
+      p.xp += amount;
+      while (p.xp >= xpToNext(p.level)) {
+        p.xp -= xpToNext(p.level);
+        p.level++;
+        p.maxHp += 8;
+        p.hp += 8;
+        p.baseAtk += 1;
+        if (p.level % 2 === 0) p.baseDef += 1; // +1 defense every second level
+        logMsg(state, `Level up! You are now level ${p.level}.`);
+      }
+    }
+
+    function playerAttacks(state, monster) {
+      const dmg = rollDamage({ atk: totalAtk(state.player) }, monster);
+      monster.hp -= dmg;
+      if (monster.hp > 0) {
+        logMsg(state, `You hit the ${monster.name} for ${dmg}.`);
+        return;
+      }
+      logMsg(state, `You slay the ${monster.name}! (+${monster.xp} XP)`);
+      state.monsters = state.monsters.filter((m) => m !== monster);
+      gainXp(state, monster.xp);
+    }
+
+    function monsterAttacks(state, monster) {
+      const p = state.player;
+      const dmg = rollDamage(monster, { def: totalDef(p) });
+      p.hp = Math.max(0, p.hp - dmg);
+      logMsg(state, `The ${monster.name} hits you for ${dmg}.`);
+      if (p.hp === 0) {
+        state.dead = true;
+        logMsg(state, 'You died. Press R to restart.');
+      }
+    }
+
+    // True if a monster can walk onto this tile
+    function canEnter(state, x, y) {
+      const { dungeon, player } = state;
+      if (dungeon.grid[y * dungeon.width + x] !== FLOOR) return false;
+      return !(player.x === x && player.y === y) && !monsterAt(state, x, y) && !chestAt(state, x, y);
+    }
+
+    // Every awake (visible) monster attacks if adjacent, otherwise steps toward the player
+    function monstersTurn(state) {
+      const { player } = state;
+      for (const m of [...state.monsters]) {
+        if (state.dead) return;
+        if (!state.visible[m.y * state.dungeon.width + m.x]) continue; // Still in the dark
+        const dx = player.x - m.x, dy = player.y - m.y;
+        const dist = Math.abs(dx) + Math.abs(dy);
+        if (dist === 1) { monsterAttacks(state, m); continue; }
+        if (dist > VIEW_RANGE) continue;
+
+        // Greedy step along the longest axis first, then the other one
+        const sx = Math.sign(dx), sy = Math.sign(dy);
+        const options = Math.abs(dx) >= Math.abs(dy) ? [[sx, 0], [0, sy]] : [[0, sy], [sx, 0]];
+        for (const [ox, oy] of options) {
+          if ((ox || oy) && canEnter(state, m.x + ox, m.y + oy)) { m.x += ox; m.y += oy; break; }
+        }
+      }
+    }
+
+    // ---------- Items, inventory and equipment ----------
+    // Returns true if the loot was taken (the caller then removes it from the floor)
+    function pickUp(state, item) {
+      const p = state.player;
+      if (item.kind === 'gold') {
+        p.gold += item.amount;
+        logMsg(state, `You pick up ${item.amount} gold.`);
+        return true;
+      }
+      if (p.inventory.length >= BAG_CAPACITY) {
+        logMsg(state, `Inventory full: you leave the ${item.loot.name}.`);
+        return false;
+      }
+      p.inventory.push(item.loot);
+      logMsg(state, `You pick up: ${item.loot.name}.`);
+      return true;
+    }
+
+    // Equip bag item #index; the previously equipped piece goes back into the bag
+    function equipItem(state, index) {
+      const p = state.player;
+      const item = p.inventory[index];
+      if (!item || !SLOTS.includes(item.slot)) return false;
+      const previous = p.equipment[item.slot];
+      p.inventory.splice(index, 1);
+      p.equipment[item.slot] = item;
+      if (previous) p.inventory.push(previous);
+      logMsg(state, `You equip the ${item.name}.`);
+      return true;
+    }
+
+    function unequipItem(state, slot) {
+      const p = state.player;
+      const item = p.equipment[slot];
+      if (!item) return false;
+      if (p.inventory.length >= BAG_CAPACITY) {
+        logMsg(state, 'Inventory full: cannot take that off.');
+        return false;
+      }
+      p.equipment[slot] = null;
+      p.inventory.push(item);
+      logMsg(state, `You take off the ${item.name}.`);
+      return true;
+    }
+
+    function drinkPotion(state, index) {
+      const p = state.player;
+      const item = p.inventory[index];
+      if (!item || item.slot !== 'potion') return false;
+      const healed = Math.min(item.heal, p.maxHp - p.hp);
+      p.hp += healed;
+      p.inventory.splice(index, 1);
+      logMsg(state, `You drink a potion and recover ${healed} HP.`);
+      return true;
+    }
+
+    // Nearest tile where an item can be left: the player's own tile first, then rings around it.
+    // A tile must be floor, not hold another item, not be the exit and not hold a monster.
+    function findDropTile(state, origin = state.player) {
+      const { dungeon, exitTile } = state;
+      const isFree = (x, y) =>
+        x >= 0 && y >= 0 && x < dungeon.width && y < dungeon.height &&
+        dungeon.grid[y * dungeon.width + x] === FLOOR &&
+        !(x === exitTile.x && y === exitTile.y) &&
+        !monsterAt(state, x, y) &&
+        !chestAt(state, x, y) &&
+        !state.items.some((it) => it.x === x && it.y === y);
+
+      for (let r = 0; r <= DROP_RADIUS; r++)
+        for (let dy = -r; dy <= r; dy++)
+          for (let dx = -r; dx <= r; dx++) {
+            if (Math.max(Math.abs(dx), Math.abs(dy)) !== r) continue; // Only the ring at distance r
+            if (isFree(origin.x + dx, origin.y + dy)) return { x: origin.x + dx, y: origin.y + dy };
+          }
+      return null;
+    }
+
+    // Drop bag item #index on the floor; returns true if it was dropped (the caller spends the turn)
+    function dropItem(state, index) {
+      const p = state.player;
+      const item = p.inventory[index];
+      if (!item) return false;
+      const pos = findDropTile(state);
+      if (!pos) {
+        logMsg(state, 'No room to drop that here.');
+        return false;
+      }
+      p.inventory.splice(index, 1);
+      state.items.push({ ...pos, kind: 'loot', loot: item });
+      const where = pos.x === p.x && pos.y === p.y ? 'at your feet' : 'nearby';
+      logMsg(state, `You drop the ${item.name} ${where}.`);
+      return true;
+    }
+
+    // Open a chest: gold goes to the purse, the item to the bag (or onto the floor next to the chest).
+    // Returns true if the turn was spent.
+    function openChest(state, chest) {
+      const p = state.player;
+      if (chest.opened) {
+        logMsg(state, 'The chest is empty.');
+        return false;
+      }
+      const bagFull = p.inventory.length >= BAG_CAPACITY;
+      const spot = bagFull ? findDropTile(state, chest) : null;
+      if (bagFull && !spot) {
+        logMsg(state, 'Your bag is full and there is no room around the chest.');
+        return false;
+      }
+      chest.opened = true;
+      p.gold += chest.gold;
+      logMsg(state, `You open the chest: ${chest.gold} gold and a ${chest.loot.name}${bagFull ? ' (it falls on the floor)' : ''}.`);
+      if (bagFull) state.items.push({ ...spot, kind: 'loot', loot: chest.loot });
+      else p.inventory.push(chest.loot);
+      return true;
+    }
+
+    // Move or attack; returns true if the player used their turn
+    function movePlayer(state, dx, dy) {
+      const { dungeon, player } = state;
+      const nx = player.x + dx, ny = player.y + dy;
+      const i = ny * dungeon.width + nx;
+
+      const target = monsterAt(state, nx, ny);
+      if (target) { playerAttacks(state, target); return true; }
+
+      const chest = chestAt(state, nx, ny);
+      if (chest) return openChest(state, chest); // Walking into a chest opens it
+
+      if (dungeon.grid[i] !== FLOOR) return false; // Blocked by a wall
+      player.x = nx; player.y = ny;
+      revealRegion(state, dungeon.regionOf[i]);
+
+      const item = state.items.find((it) => it.x === nx && it.y === ny);
+      if (item && pickUp(state, item)) state.items = state.items.filter((it) => it !== item);
+      return true;
+    }
+
+    // ---------- Item sprites (SVG, 16x16 design grid, scaled to TILE) ----------
+    // Static markup written here, never built from player input, so no injection risk
+    const ITEM_SVG = {
+      gold: '<circle cx="8" cy="8" r="5.5" fill="#ffd54f" stroke="#b8860b" stroke-width="1"/>' +
+            '<circle cx="8" cy="8" r="3.4" fill="none" stroke="#b8860b" stroke-width="0.7"/>' +
+            '<rect x="7.4" y="5.8" width="1.2" height="4.4" fill="#b8860b"/>',
+      potion: '<rect x="6" y="1" width="4" height="2" rx="0.6" fill="#a1887f"/>' +
+              '<path d="M6.5 3 H9.5 V6 L13 12.4 Q13.6 14.6 11.4 14.6 H4.6 Q2.4 14.6 3 12.4 L6.5 6 Z" fill="#e0f2f1" stroke="#455a64" stroke-width="0.8"/>' +
+              '<path d="M4.9 10 H11.1 L12.2 12.6 Q12.5 13.7 11.3 13.7 H4.7 Q3.5 13.7 3.8 12.6 Z" fill="#66bb6a"/>' +
+              '<circle cx="6.2" cy="12" r="0.7" fill="#c8e6c9"/>',
+      weapon: '<path d="M14 2 V4 L8.6 9.4 L6.6 7.4 L12 2 Z" fill="#cfd8dc" stroke="#546e7a" stroke-width="0.6"/>' +
+              '<path d="M4.6 8.6 L7.4 11.4" stroke="#8d6e63" stroke-width="1.6" stroke-linecap="round"/>' +
+              '<path d="M6 10 L3 13" stroke="#5d4037" stroke-width="1.8" stroke-linecap="round"/>',
+      helmet: '<path d="M3 10.5 V8 Q3 3 8 3 Q13 3 13 8 V10.5 Z" fill="#90a4ae" stroke="#37474f" stroke-width="0.8"/>' +
+              '<rect x="4.5" y="7.4" width="7" height="1.6" fill="#263238"/>' +
+              '<rect x="3" y="10.5" width="10" height="2" fill="#78909c" stroke="#37474f" stroke-width="0.6"/>',
+      armor: '<path d="M5 2 L2 4.6 L3.5 7.2 L5 6.2 V14 H11 V6.2 L12.5 7.2 L14 4.6 L11 2 Q8 4 5 2 Z" fill="#a1887f" stroke="#4e342e" stroke-width="0.8" stroke-linejoin="round"/>' +
+             '<path d="M8 4 V14" stroke="#4e342e" stroke-width="0.6"/>',
+      shield: '<path d="M3 2 H13 V8 Q13 12.4 8 14.6 Q3 12.4 3 8 Z" fill="#42a5f5" stroke="#1e3a5f" stroke-width="0.9"/>' +
+              '<path d="M8 3 V13.4 M3.6 7 H12.4" stroke="#e3f2fd" stroke-width="1"/>',
+    };
+
+    // Load every sprite once; each one triggers a redraw when it is ready (loading is asynchronous)
+    const ITEM_SPRITES = Object.fromEntries(Object.entries(ITEM_SVG).map(([key, inner]) => {
+      const img = new Image();
+      img.onload = () => refresh();
+      img.src = 'data:image/svg+xml;charset=utf-8,' + encodeURIComponent(
+        `<svg xmlns="http://www.w3.org/2000/svg" width="64" height="64" viewBox="0 0 16 16">${inner}</svg>`);
+      return [key, img];
+    }));
+
+    // Sprite key = 'gold' for gold, otherwise the slot of the item (potion, weapon, helmet, armor, shield)
+    const spriteKey = (it) => (it.kind === 'gold' ? 'gold' : it.loot.slot);
+
+    // ---------- Rendering: map ----------
+    function draw(ctx, state) {
+      const { dungeon, visible, player, exitTile } = state;
+      ctx.fillStyle = '#000';
+      ctx.fillRect(0, 0, ctx.canvas.width, ctx.canvas.height);
+
+      // Camera: the player's tile is the center of the view, everything is drawn shifted by it
+      const camX = player.x - Math.floor(VIEW_COLS / 2);
+      const camY = player.y - Math.floor(VIEW_ROWS / 2);
+      ctx.save();
+      ctx.translate(-camX * TILE, -camY * TILE);
+
+      // Only the tiles inside both the view and the map are drawn
+      for (let y = Math.max(0, camY); y < Math.min(dungeon.height, camY + VIEW_ROWS); y++)
+        for (let x = Math.max(0, camX); x < Math.min(dungeon.width, camX + VIEW_COLS); x++) {
+          const i = y * dungeon.width + x;
+          if (!visible[i]) continue; // Still hidden
+          ctx.fillStyle = dungeon.grid[i] === FLOOR ? '#5a4d41' : '#2b2b3a';
+          ctx.fillRect(x * TILE, y * TILE, TILE, TILE);
+        }
+
+      const isVisible = (e) => visible[e.y * dungeon.width + e.x];
+
+      // Exit marker
+      if (isVisible(exitTile)) {
+        ctx.fillStyle = 'gold';
+        ctx.fillRect(exitTile.x * TILE + 2, exitTile.y * TILE + 2, TILE - 4, TILE - 4);
+      }
+
+      // Chests: golden brown when closed, dark brown once opened
+      for (const c of state.chests) {
+        if (!isVisible(c)) continue;
+        ctx.fillStyle = c.opened ? '#4e342e' : '#c68a1d';
+        ctx.fillRect(c.x * TILE + 1, c.y * TILE + 3, TILE - 2, TILE - 6);
+        ctx.fillStyle = '#3e2723';
+        ctx.fillRect(c.x * TILE + 1, c.y * TILE + TILE / 2 - 1, TILE - 2, 2);
+      }
+
+      // Items on the floor: one SVG sprite per kind (a plain square is the fallback while loading)
+      for (const it of state.items) {
+        if (!isVisible(it)) continue;
+        const sprite = ITEM_SPRITES[spriteKey(it)];
+        if (sprite && sprite.complete && sprite.naturalWidth > 0) {
+          ctx.drawImage(sprite, it.x * TILE, it.y * TILE, TILE, TILE);
+        } else {
+          ctx.fillStyle = '#ffd54f';
+          ctx.fillRect(it.x * TILE + 4, it.y * TILE + 4, TILE - 8, TILE - 8);
+        }
+      }
+
+      // Monsters: red disc with their initial
+      ctx.font = `${TILE - 3}px monospace`;
+      ctx.textAlign = 'center';
+      ctx.textBaseline = 'middle';
+      for (const m of state.monsters) {
+        if (!isVisible(m)) continue;
+        ctx.fillStyle = '#c62828';
+        ctx.beginPath();
+        ctx.arc(m.x * TILE + TILE / 2, m.y * TILE + TILE / 2, TILE / 2 - 1, 0, Math.PI * 2);
+        ctx.fill();
+        ctx.fillStyle = '#fff';
+        ctx.fillText(m.name[0], m.x * TILE + TILE / 2, m.y * TILE + TILE / 2 + 1);
+      }
+
+      // Player
+      ctx.fillStyle = '#4fc3f7';
+      ctx.beginPath();
+      ctx.arc(player.x * TILE + TILE / 2, player.y * TILE + TILE / 2, TILE / 2 - 2, 0, Math.PI * 2);
+      ctx.fill();
+
+      ctx.restore(); // Back to screen coordinates for the overlay
+
+      if (state.dead) {
+        ctx.fillStyle = 'rgba(0, 0, 0, 0.7)';
+        ctx.fillRect(0, 0, ctx.canvas.width, ctx.canvas.height);
+        ctx.fillStyle = '#e53935';
+        ctx.font = '32px monospace';
+        ctx.fillText('YOU DIED - press R', ctx.canvas.width / 2, ctx.canvas.height / 2);
+      }
+    }
+
+    // ---------- Rendering: minimap (MINI x MINI pixels per tile, independent of TILE) ----------
+    function drawMinimap(ctx, state) {
+      const { dungeon, visible, player, exitTile } = state;
+      ctx.fillStyle = '#000';
+      ctx.fillRect(0, 0, ctx.canvas.width, ctx.canvas.height);
+
+      const dot = (x, y, color) => {
+        ctx.fillStyle = color;
+        ctx.fillRect(x * MINI, y * MINI, MINI, MINI);
+      };
+
+      // Discovered tiles only: the fog of war applies to the minimap too
+      for (let i = 0; i < visible.length; i++) {
+        if (!visible[i]) continue;
+        dot(i % dungeon.width, Math.floor(i / dungeon.width), dungeon.grid[i] === FLOOR ? '#8d7b68' : '#2b2b3a');
+      }
+      if (visible[exitTile.y * dungeon.width + exitTile.x]) dot(exitTile.x, exitTile.y, 'gold');
+      dot(player.x, player.y, '#4fc3f7');
+    }
+
+    // ---------- Rendering: side panels (textContent only, never innerHTML) ----------
+    const describe = (item) => {
+      const parts = [item.name];
+      if (item.atk) parts.push(`+${item.atk} ATK`);
+      if (item.def) parts.push(`+${item.def} DEF`);
+      if (item.heal) parts.push(`heals ${item.heal}`);
+      return parts.join(' ');
+    };
+
+    function makeButton(text, onClick, disabled = false) {
+      const b = document.createElement('button');
+      b.type = 'button';
+      b.textContent = text;
+      b.disabled = disabled;
+      b.addEventListener('click', onClick);
+      return b;
+    }
+
+    function renderStats(state) {
+      const p = state.player;
+      document.getElementById('hp-bar').style.width = `${(p.hp / p.maxHp) * 100}%`;
+      const bonusAtk = totalAtk(p) - p.baseAtk;
+      const bonusDef = totalDef(p) - p.baseDef;
+      const rows = [
+        ['Depth', state.depth],
+        ['Level', p.level],
+        ['HP', `${p.hp} / ${p.maxHp}`],
+        ['Attack', `${totalAtk(p)}${bonusAtk ? ` (+${bonusAtk})` : ''}`],
+        ['Defense', `${totalDef(p)}${bonusDef ? ` (+${bonusDef})` : ''}`],
+        ['XP', `${p.xp} / ${xpToNext(p.level)}`],
+        ['Gold', p.gold],
+      ];
+      const list = document.getElementById('stat-list');
+      list.replaceChildren();
+      for (const [label, value] of rows) {
+        const dt = document.createElement('dt');
+        const dd = document.createElement('dd');
+        dt.textContent = label;
+        dd.textContent = value;
+        list.append(dt, dd);
+      }
+    }
+
+    function renderInventory(state) {
+      const p = state.player;
+
+      const equipment = document.getElementById('equipment');
+      equipment.replaceChildren();
+      for (const slot of SLOTS) {
+        const item = p.equipment[slot];
+        const label = `${slot[0].toUpperCase()}${slot.slice(1)}: ${item ? describe(item) : '-'}`;
+        equipment.append(makeButton(label, () => act(() => unequipItem(state, slot), false), !item));
+      }
+
+      document.getElementById('bag-title').textContent = `Inventory (${p.inventory.length}/${BAG_CAPACITY})`;
+      const bag = document.getElementById('bag');
+      bag.replaceChildren();
+      p.inventory.forEach((item, index) => {
+        const li = document.createElement('li');
+        const isPotion = item.slot === 'potion';
+        // Drinking a potion costs a turn; equipping is free
+        li.className = 'bag-row';
+        li.append(
+          makeButton(describe(item), () =>
+            act(() => (isPotion ? drinkPotion(state, index) : equipItem(state, index)), isPotion)),
+          makeButton('Drop', () => act(() => dropItem(state, index), true)),
+        );
+        li.lastChild.classList.add('drop');
+        bag.append(li);
+      });
+    }
+
+    function renderLog(state) {
+      const box = document.getElementById('log');
+      box.replaceChildren();
+      for (const line of state.log.slice(-6)) {
+        const div = document.createElement('div');
+        div.textContent = line;
+        box.append(div);
+      }
+    }
+
+    // ---------- Main loop (event driven) ----------
+    const canvas = document.getElementById('map');
+    const ctx = canvas.getContext('2d');
+    canvas.width = VIEW_COLS * TILE;
+    canvas.height = VIEW_ROWS * TILE;
+
+    const miniCtx = document.getElementById('minimap').getContext('2d');
+    miniCtx.canvas.width = MAP_W * MINI;
+    miniCtx.canvas.height = MAP_H * MINI;
+
+    // One random seed per run: every depth is reproducible inside a run, but each new run differs
+    const newRunSeed = () => Math.floor(Math.random() * 2 ** 31);
+    const seedInput = document.getElementById('seed-input');
+    let runSeed = newRunSeed();
+    seedInput.value = runSeed; // The field always shows the seed of the current run
+
+    let state = createState(1);
+
+    // Start a brand new run (depth 1, fresh hero) from the given seed
+    function startRun(seed) {
+      runSeed = seed;
+      seedInput.value = seed;
+      state = createState(1);
+      refresh();
+    }
+
+    // Restart button / Enter in the field: use the typed seed, or a random one if the field is invalid
+    document.getElementById('seed-form').addEventListener('submit', (e) => {
+      e.preventDefault();
+      const typed = Number.parseInt(seedInput.value, 10);
+      startRun(Number.isNaN(typed) ? newRunSeed() : Math.abs(typed) % 2 ** 31);
+      document.activeElement.blur(); // Give the keyboard back to the game
+    });
+
+    function refresh() {
+      draw(ctx, state);
+      drawMinimap(miniCtx, state);
+      renderStats(state);
+      renderInventory(state);
+      renderLog(state);
+    }
+
+    // Run a player action; if it used the turn, the monsters answer
+    function act(action, usesTurn) {
+      if (state.dead) return;
+      if (action() && usesTurn) monstersTurn(state);
+      refresh();
+    }
+
+    const KEYS = {
+      ArrowUp: [0, -1], w: [0, -1], ArrowDown: [0, 1], s: [0, 1],
+      ArrowLeft: [-1, 0], a: [-1, 0], ArrowRight: [1, 0], d: [1, 0],
+      ' ': [0, 0], // Wait one turn
+    };
+
+    window.addEventListener('keydown', (e) => {
+      if (e.target instanceof HTMLInputElement) return; // Typing in the seed field must not move the hero
+
+      const key = e.key.length === 1 ? e.key.toLowerCase() : e.key;
+
+      if (state.dead) {
+        if (key === 'r') startRun(newRunSeed()); // R after death: new random seed, shown in the field
+        return;
+      }
+
+      const dir = KEYS[key];
+      if (!dir) return;
+      e.preventDefault();
+
+      const [dx, dy] = dir;
+      const acted = (dx === 0 && dy === 0) || movePlayer(state, dx, dy);
+      if (!acted) return;
+
+      // Standing on the exit tile leads to the next dungeon (the player is kept)
+      if (state.player.x === state.exitTile.x && state.player.y === state.exitTile.y) {
+        state = createState(state.depth + 1, state.player);
+      } else {
+        monstersTurn(state);
+      }
+      refresh();
+    });
+
+    refresh();
+    // [end]
+  </script>
+</body>
+</html>
+<!-- [EOF] -->

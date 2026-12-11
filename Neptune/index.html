@@ -1,0 +1,622 @@
+
+<!DOCTYPE html>
+<html lang="en-US">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <title>Space Voyage to Neptune, 2100</title>
+  <!--
+    Space Voyage to Neptune, 2100 - JavaScript remake
+    Original game  : "Space Voyage to Neptune, 2100" (BASIC)
+    Original author: David H. Ahl, (c) 1986
+    This is a modern reimplementation. All credit for the original game
+    design, rules and scenario goes to the original author.
+  -->
+  <style>
+    :root {
+      color-scheme: dark;
+      --bg: #05070f;
+      --panel: #0e1426;
+      --edge: #26325a;
+      --text: #dbe4ff;
+      --muted: #8fa0d0;
+      --accent: #5cc8ff;
+      --warn: #ff6b6b;
+      --good: #6be3a0;
+    }
+
+    * { box-sizing: border-box; }
+    [hidden] { display: none !important; }
+
+    body {
+      margin: 0;
+      background: var(--bg);
+      color: var(--text);
+      font: 16px/1.5 system-ui, "Segoe UI", sans-serif;
+    }
+
+    .app {
+      display: grid;
+      gap: 16px;
+      max-width: 980px;
+      margin: 0 auto;
+      padding: 16px;
+    }
+
+    h1 { margin: 0; font-size: 1.6rem; letter-spacing: 0.04em; }
+    h2 { margin: 0 0 8px; font-size: 1.15rem; color: var(--accent); }
+    .credit { margin: 0; color: var(--muted); font-size: 0.9rem; }
+
+    canvas {
+      width: 100%;
+      height: auto;
+      border: 1px solid var(--edge);
+      border-radius: 8px;
+      background: var(--bg);
+    }
+
+    /* Dashboard */
+    .hud {
+      display: grid;
+      grid-template-columns: repeat(auto-fit, minmax(150px, 1fr));
+      gap: 8px;
+      margin: 0;
+    }
+    .hud div {
+      padding: 8px 12px;
+      background: var(--panel);
+      border: 1px solid var(--edge);
+      border-radius: 8px;
+    }
+    .hud dt {
+      color: var(--muted);
+      font-size: 0.75rem;
+      letter-spacing: 0.06em;
+      text-transform: uppercase;
+    }
+    .hud dd { margin: 0; font-size: 1.1rem; font-variant-numeric: tabular-nums; }
+
+    .panel {
+      padding: 16px;
+      background: var(--panel);
+      border: 1px solid var(--edge);
+      border-radius: 8px;
+    }
+    .panel p { margin: 0 0 12px; }
+    .panel ul { margin: 0 0 12px; padding-left: 20px; }
+
+    /* Forms */
+    label { display: grid; gap: 4px; margin: 12px 0; }
+    input[type="number"] {
+      width: 100%;
+      max-width: 220px;
+      padding: 8px 10px;
+      color: var(--text);
+      background: var(--bg);
+      border: 1px solid var(--edge);
+      border-radius: 6px;
+      font: inherit;
+    }
+    button {
+      padding: 8px 20px;
+      color: #04121c;
+      background: var(--accent);
+      border: 0;
+      border-radius: 6px;
+      font: inherit;
+      font-weight: 600;
+      cursor: pointer;
+    }
+    button:disabled { opacity: 0.5; cursor: not-allowed; }
+    :focus-visible { outline: 2px solid var(--accent); outline-offset: 2px; }
+
+    .hint { color: var(--muted); min-height: 1.5em; }
+    form + form { margin-top: 24px; padding-top: 16px; border-top: 1px solid var(--edge); }
+    .error { min-height: 1.5em; margin: 0; color: var(--warn); }
+    .warn { color: var(--warn); }
+    .good { color: var(--good); }
+  </style>
+</head>
+<body>
+  <main class="app">
+    <header>
+      <h1>Space Voyage to Neptune, 2100</h1>
+      <p class="credit">Original game by David H. Ahl, &copy; 1986. JavaScript remake.</p>
+    </header>
+
+    <canvas id="map" width="960" height="220" role="img"
+            aria-label="Route map from Earth to Neptune with the ship position"></canvas>
+
+    <dl class="hud" aria-live="polite">
+      <div><dt>Location</dt><dd id="hud-location"></dd></div>
+      <div><dt>Distance to Neptune</dt><dd id="hud-remaining"></dd></div>
+      <div><dt>Distance from Earth</dt><dd id="hud-done"></dd></div>
+      <div><dt>Nuclear fuel</dt><dd id="hud-fuel"></dd></div>
+      <div><dt>Breeder cells</dt><dd id="hud-cells"></dd></div>
+      <div><dt>Solar share</dt><dd id="hud-solar"></dd></div>
+      <div><dt>Actual time</dt><dd id="hud-time"></dd></div>
+      <div><dt>Estimated time</dt><dd id="hud-estimate"></dd></div>
+    </dl>
+
+    <section id="report" class="panel" hidden aria-live="polite">
+      <h2>Last segment report</h2>
+      <ul id="report-lines"></ul>
+    </section>
+
+    <!-- Intro -->
+    <section id="screen-intro" class="panel">
+      <h2>Mission briefing</h2>
+      <p>It is the Year 2100 and you are in command of the first manned spaceship to Neptune. Manned space stations have been established which orbit Callisto, Titan, and Ariel, as well as at two intermediate points between Saturn and Uranus, and Uranus and Neptune. You must travel about 2700 million miles. At an average speed of over 50,000 miles per hour, the entire trip should take about six years.</p>
+      <p>Your spaceship is a marvel of 21st century engineering. Since you may have to stop at space stations along the way, you will not be able to use the gravitational "slingshot" effect of the planets. However, your engines are highly efficient using both energy from the sun captured by giant parabolic arrays and nuclear fuel carried on board. You will not be able to carry enough fuel for the whole trip, so you also have a multi-celled nuclear breeder reactor (which takes spent fuel from your engines along with a small amount of primary fuel and turns it into a much greater amount of primary fuel).</p>
+      <p>The space stations along the way usually have a small stock of engine repair parts, breeder reactor cells, and nuclear fuel which are available to you on a barter basis.</p>
+      <h2>Quick rules</h2>
+      <ul>
+        <li>Each engine fuel pound adds efficiency: 40 lb is worth 1%, up to a maximum of 104%.</li>
+        <li>A breeder cell needs 20 lb of spent engine fuel and 5 lb of seed fuel to run.</li>
+        <li>After buying cells you must keep more than 1500 lb of fuel, and at least 50 cells must remain.</li>
+        <li>You can trade as many times as you like before launching a segment.</li>
+      </ul>
+      <button id="start" type="button">Start the voyage</button>
+    </section>
+
+    <!-- Trading post and engines on one screen -->
+    <section id="screen-play" class="panel" hidden>
+      <form id="form-trade" novalidate>
+        <h2>Trading post</h2>
+        <p id="trade-offer"></p>
+        <p class="hint" id="trade-limits"></p>
+        <label>Breeder cells to buy
+          <input id="trade-buy" type="number" min="0" step="1" value="0" inputmode="numeric">
+        </label>
+        <label>Breeder cells to sell
+          <input id="trade-sell" type="number" min="0" step="1" value="0" inputmode="numeric">
+        </label>
+        <p class="error" id="trade-error" role="alert"></p>
+        <button id="trade-submit" type="submit">Apply trade</button>
+        <p class="good" id="trade-log" aria-live="polite"></p>
+      </form>
+
+      <!-- Engines (same screen: trade as many times as needed, then launch) -->
+      <form id="form-burn" novalidate>
+        <h2>Engines and breeder reactor</h2>
+        <p id="burn-solar"></p>
+        <label>Pounds of nuclear fuel to use on this segment
+          <input id="burn-fuel" type="number" min="0" step="1" value="0" inputmode="numeric">
+        </label>
+        <label>Breeder reactor cells to operate
+          <input id="burn-cells" type="number" min="0" step="1" value="0" inputmode="numeric">
+        </label>
+        <p class="hint" id="burn-hint"></p>
+        <p class="error" id="burn-error" role="alert"></p>
+        <button id="burn-submit" type="submit">Launch segment</button>
+      </form>
+    </section>
+
+    <!-- End of trip -->
+    <section id="screen-end" class="panel" hidden>
+      <h2>Arrival at Neptune</h2>
+      <ul id="end-lines"></ul>
+      <button id="restart" type="button">Try again</button>
+    </section>
+  </main>
+
+  <script src="engine.js"></script>
+  <script>
+    (function () {
+      'use strict';
+
+      const { STOPS, RULES, TOTAL_DISTANCE, createGame, formatDuration, computeEfficiency } =
+        window.NeptuneEngine;
+
+      const $ = (id) => document.getElementById(id);
+      const reduceMotion = window.matchMedia('(prefers-reduced-motion: reduce)').matches;
+      const SCREENS = ['intro', 'play', 'end'];
+      const BEST_KEY = 'neptune.bestDays';
+      const FLIGHT_MS = 1600;
+
+      let game = createGame();
+      let shipDistance = 0; // displayed ship position (million miles)
+      let flight = null; // current flight animation, if any
+      let alertUntil = 0; // timestamp until which the malfunction alert shows
+      let audioCtx = null;
+
+      // ---------------------------------------------------------------
+      // Small DOM helpers (textContent only: no HTML injection possible)
+      // ---------------------------------------------------------------
+      const setText = (id, text) => { $(id).textContent = text; };
+
+      function addItem(list, text, className) {
+        const item = document.createElement('li');
+        item.textContent = text;
+        if (className) item.className = className;
+        list.appendChild(item);
+      }
+
+      /** Reads a count from an input; an empty field counts as 0. */
+      function readCount(input) {
+        const raw = input.value.trim();
+        return raw === '' ? 0 : Number(raw);
+      }
+
+      function showScreen(name) {
+        SCREENS.forEach((n) => { $('screen-' + n).hidden = n !== name; });
+        const target = $('screen-' + name).querySelector('input, button');
+        if (target) target.focus();
+      }
+
+      // ---------------------------------------------------------------
+      // Dashboard and reports
+      // ---------------------------------------------------------------
+      function refreshHud() {
+        const s = game.getStatus();
+        setText('hud-location', s.location);
+        setText('hud-remaining', `${s.distanceToNeptune} million miles`);
+        setText('hud-done', `${s.distanceDone} million miles`);
+        setText('hud-fuel', `${s.fuel} lb`);
+        setText('hud-cells', String(s.cells));
+        setText('hud-solar', s.finished ? '-' : `${s.solarPercent}%`);
+        setText('hud-time', formatDuration(s.totalDays));
+        setText('hud-estimate', formatDuration(s.estimatedDays));
+      }
+
+      function renderReport() {
+        const leg = game.getStatus().lastLeg;
+        const list = $('report-lines');
+        list.replaceChildren();
+        $('report').hidden = !leg;
+        if (!leg) return;
+
+        addItem(list,
+          `Over the last segment (${leg.from} to ${leg.to}), your average speed was ` +
+          `${leg.speedMph.toLocaleString('en-US')} mph, and you covered ${leg.miles} million miles ` +
+          `in ${leg.days} days.`);
+        addItem(list,
+          `You used ${leg.cellsUsed} cells which produced ${leg.fuelPerCell} pounds of fuel each.`);
+        if (leg.decayed > 0) {
+          addItem(list, `${leg.decayed} pounds of fuel in storage decayed into an unusable state.`);
+        }
+        if (leg.malfunction) {
+          addItem(list,
+            `Engine malfunction! Your speed was reduced by ${leg.malfunction.reductionPercent}% ` +
+            'on this segment.', 'warn');
+        }
+      }
+
+      // ---------------------------------------------------------------
+      // Game flow
+      // ---------------------------------------------------------------
+      function beginSegment() {
+        refreshHud();
+        renderReport();
+
+        const s = game.getStatus();
+        const lead = s.segment === 1
+          ? 'Before leaving, you can trade fuel for breeder reactor cells'
+          : `Here at ${s.location}, breeder cells and nuclear fuel trade`;
+        setText('trade-offer', `${lead} at the rate of ${s.tradeRate} pounds of fuel per cell.`);
+        setText('burn-solar',
+          `At this distance from the sun, your solar collectors can fulfill ` +
+          `${s.solarPercent}% of the fuel requirements of the engines.`);
+
+        ['trade-buy', 'trade-sell', 'burn-fuel', 'burn-cells'].forEach((id) => { $(id).value = 0; });
+        ['trade-log', 'trade-error', 'burn-error'].forEach((id) => setText(id, ''));
+        $('trade-submit').disabled = false;
+        $('burn-submit').disabled = false;
+        refreshPlan();
+        showScreen('play');
+      }
+
+      /** Refreshes every value that depends on the current fuel and cells. */
+      function refreshPlan() {
+        const s = game.getStatus();
+        const limits = game.tradeLimits();
+        setText('trade-limits',
+          `You can buy up to ${limits.maxBuy} cells and sell up to ${limits.maxSell} cells.`);
+        $('trade-buy').max = limits.maxBuy;
+        $('trade-sell').max = limits.maxSell;
+        $('burn-fuel').max = s.fuel;
+        $('burn-cells').max = s.cells;
+        updateBurnHint();
+      }
+
+      function updateBurnHint() {
+        const s = game.getStatus();
+        const fuelUsed = readCount($('burn-fuel'));
+        if (!Number.isInteger(fuelUsed) || fuelUsed < 0) {
+          setText('burn-hint', '');
+          return;
+        }
+        const efficiency = computeEfficiency(s.segment, fuelUsed);
+        const maxCells = Math.max(0, Math.min(
+          s.cells,
+          Math.floor(fuelUsed / RULES.spentFuelPerCell),
+          Math.floor((s.fuel - fuelUsed) / RULES.seedFuelPerCell)
+        ));
+        let text =
+          `Estimated engine efficiency: ${efficiency.toFixed(1)}% (100% = 51,389 mph). ` +
+          `You can operate up to ${maxCells} breeder cells.`;
+        const cellsUsed = readCount($('burn-cells'));
+        if (Number.isInteger(cellsUsed) && cellsUsed >= 0) {
+          const plan = game.planFuel(fuelUsed, cellsUsed);
+          text += ` Fuel required in stock: ${plan.needed} lb (you have ${s.fuel} lb).`;
+          if (plan.shortfall > 0) {
+            text += ` Short by ${plan.shortfall} lb: sell at least ${plan.cellsToSell} cells ` +
+              `(rate: ${s.tradeRate} lb per cell).`;
+          }
+        }
+        setText('burn-hint', text);
+      }
+
+      // Best time is stored locally; storage may be blocked, so guard it.
+      function readBest() {
+        try {
+          const value = Number(localStorage.getItem(BEST_KEY));
+          return Number.isFinite(value) && value > 0 ? value : null;
+        } catch (e) {
+          return null;
+        }
+      }
+
+      function writeBest(days) {
+        try {
+          localStorage.setItem(BEST_KEY, String(days));
+        } catch (e) {
+          /* storage unavailable: ignore */
+        }
+      }
+
+      function showEnd() {
+        refreshHud();
+        renderReport();
+
+        const sum = game.getSummary();
+        const list = $('end-lines');
+        list.replaceChildren();
+
+        addItem(list, `You finally reached Neptune in ${formatDuration(sum.totalDays)}.`);
+        addItem(list,
+          'Had your engines run at 100% efficiency the entire way, you would have averaged ' +
+          '51,389 mph and completed the trip in exactly 6 years.');
+
+        if (sum.onTime) {
+          addItem(list, sum.ratingText, 'good');
+        } else {
+          addItem(list, `Your trip took longer than this by ${formatDuration(sum.overDays)}.`);
+          addItem(list, `Your performance was ${sum.ratingText}`);
+        }
+
+        addItem(list, sum.returnComfortable
+          ? `Fortunately you have ${sum.cells} operational breeder reactor cells for your return trip. Very good.`
+          : `I guess you realize that the return trip will be extremely chancy with only ${sum.cells} breeder reactor cells operational.`,
+          sum.returnComfortable ? 'good' : 'warn');
+        addItem(list,
+          `With your remaining ${sum.fuel} pounds of fuel and ${sum.cells} breeder cells, ` +
+          `getting back to Theta 2 will take ${formatDuration(sum.returnDays)}.`);
+
+        const best = readBest();
+        if (best === null || sum.totalDays < best) {
+          writeBest(sum.totalDays);
+          addItem(list, 'New best time on this computer!', 'good');
+        } else {
+          addItem(list, `Best time on this computer: ${formatDuration(best)}.`);
+        }
+
+        showScreen('end');
+      }
+
+      function onLegDone() {
+        if (game.getStatus().finished) {
+          showEnd();
+        } else {
+          beginSegment();
+        }
+      }
+
+      // ---------------------------------------------------------------
+      // Events
+      // ---------------------------------------------------------------
+      $('start').addEventListener('click', beginSegment);
+
+      $('form-trade').addEventListener('submit', (event) => {
+        event.preventDefault();
+        const buy = readCount($('trade-buy'));
+        const sell = readCount($('trade-sell'));
+        const result = game.trade(buy, sell);
+        setText('trade-error', result.ok ? '' : result.error);
+        setText('trade-log', '');
+        if (!result.ok) return;
+        if (buy === 0 && sell === 0) {
+          setText('trade-log', 'Nothing to trade.');
+          return;
+        }
+        const pounds = Math.abs(result.fuelDelta);
+        setText('trade-log', sell > 0
+          ? `Sold ${sell} cells for ${pounds} lb of fuel.`
+          : `Bought ${buy} cells for ${pounds} lb of fuel.`);
+        $('trade-buy').value = 0;
+        $('trade-sell').value = 0;
+        refreshHud();
+        refreshPlan(); // you can trade again, or launch the segment
+      });
+
+      // Trading and engines share one screen: no trade or launch while flying.
+      ['burn-fuel', 'burn-cells'].forEach((id) => {
+        $(id).addEventListener('input', updateBurnHint);
+      });
+
+      $('form-burn').addEventListener('submit', (event) => {
+        event.preventDefault();
+        const result = game.sail(readCount($('burn-fuel')), readCount($('burn-cells')));
+        setText('burn-error', result.ok ? '' : result.error);
+        if (!result.ok) return;
+
+        $('burn-submit').disabled = true; // locked while the ship is flying
+        $('trade-submit').disabled = true;
+        if (result.leg.malfunction) {
+          alertUntil = performance.now() + 1800;
+          beep();
+        }
+        flyTo(game.getStatus().distanceDone, onLegDone);
+      });
+
+      $('restart').addEventListener('click', () => {
+        game = createGame();
+        shipDistance = 0;
+        beginSegment();
+      });
+
+      // ---------------------------------------------------------------
+      // Sound (Web Audio, started from a user gesture)
+      // ---------------------------------------------------------------
+      function beep() {
+        try {
+          audioCtx = audioCtx || new AudioContext();
+          const osc = audioCtx.createOscillator();
+          const gain = audioCtx.createGain();
+          osc.type = 'square';
+          osc.frequency.value = 440;
+          gain.gain.value = 0.05;
+          osc.connect(gain).connect(audioCtx.destination);
+          osc.start();
+          osc.stop(audioCtx.currentTime + 0.25);
+        } catch (e) {
+          /* audio unavailable: ignore */
+        }
+      }
+
+      // ---------------------------------------------------------------
+      // Route map (canvas)
+      // ---------------------------------------------------------------
+      const canvas = $('map');
+      const ctx = canvas.getContext('2d');
+      const W = canvas.width;
+      const H = canvas.height;
+      const PAD = 60;
+      const LINE_Y = 110;
+      const xFor = (distance) => PAD + (distance / TOTAL_DISTANCE) * (W - 2 * PAD);
+
+      // Cumulative distance of each stop from Earth.
+      const stopDistances = [];
+      STOPS.reduce((acc, stop) => { stopDistances.push(acc); return acc + stop.distance; }, 0);
+
+      const stars = Array.from({ length: 140 }, () => ({
+        x: Math.random() * W,
+        y: Math.random() * H,
+        r: Math.random() * 1.4 + 0.3,
+        phase: Math.random() * Math.PI * 2,
+      }));
+
+      function flyTo(distance, onDone) {
+        if (reduceMotion) {
+          shipDistance = distance;
+          onDone();
+          return;
+        }
+        flight = { from: shipDistance, to: distance, start: performance.now(), onDone };
+      }
+
+      function drawShip(x, y, flying, now) {
+        if (flying) {
+          // Engine flame
+          ctx.fillStyle = '#ffb347';
+          ctx.beginPath();
+          ctx.moveTo(x - 10, y - 4);
+          ctx.lineTo(x - 18 - 6 * Math.abs(Math.sin(now / 60)), y);
+          ctx.lineTo(x - 10, y + 4);
+          ctx.fill();
+        }
+        ctx.fillStyle = '#ffffff';
+        ctx.beginPath();
+        ctx.moveTo(x + 14, y);
+        ctx.lineTo(x - 10, y - 8);
+        ctx.lineTo(x - 10, y + 8);
+        ctx.closePath();
+        ctx.fill();
+      }
+
+      function draw(now) {
+        ctx.fillStyle = '#05070f';
+        ctx.fillRect(0, 0, W, H);
+
+        // Twinkling stars
+        ctx.fillStyle = '#ffffff';
+        stars.forEach((star) => {
+          ctx.globalAlpha = reduceMotion ? 0.7 : 0.4 + 0.4 * Math.sin(now / 700 + star.phase);
+          ctx.beginPath();
+          ctx.arc(star.x, star.y, star.r, 0, Math.PI * 2);
+          ctx.fill();
+        });
+        ctx.globalAlpha = 1;
+
+        // Route: dashed for the whole trip, solid for the covered part
+        const shipX = xFor(shipDistance);
+        ctx.lineWidth = 2;
+        ctx.setLineDash([6, 6]);
+        ctx.strokeStyle = '#26325a';
+        ctx.beginPath();
+        ctx.moveTo(xFor(0), LINE_Y);
+        ctx.lineTo(xFor(TOTAL_DISTANCE), LINE_Y);
+        ctx.stroke();
+        ctx.setLineDash([]);
+        ctx.strokeStyle = '#5cc8ff';
+        ctx.beginPath();
+        ctx.moveTo(xFor(0), LINE_Y);
+        ctx.lineTo(shipX, LINE_Y);
+        ctx.stroke();
+
+        // Stops and labels
+        ctx.font = '14px system-ui, sans-serif';
+        ctx.textAlign = 'center';
+        STOPS.forEach((stop, i) => {
+          const x = xFor(stopDistances[i]);
+          const reached = stopDistances[i] <= shipDistance + 0.001;
+          const isEnd = i === 0 || i === STOPS.length - 1;
+          ctx.fillStyle = reached ? '#5cc8ff' : '#0e1426';
+          ctx.strokeStyle = '#5cc8ff';
+          ctx.beginPath();
+          ctx.arc(x, LINE_Y, isEnd ? 12 : 7, 0, Math.PI * 2);
+          ctx.fill();
+          ctx.stroke();
+          ctx.fillStyle = '#dbe4ff';
+          ctx.fillText(stop.name, x, LINE_Y + 36);
+        });
+
+        drawShip(shipX, LINE_Y - 30, flight !== null, now);
+
+        // Malfunction alert
+        if (now < alertUntil) {
+          ctx.fillStyle = 'rgba(255, 60, 60, 0.15)';
+          ctx.fillRect(0, 0, W, H);
+          if (reduceMotion || Math.floor(now / 150) % 2 === 0) {
+            ctx.fillStyle = '#ff6b6b';
+            ctx.font = 'bold 28px system-ui, sans-serif';
+            ctx.fillText('ENGINE MALFUNCTION !', W / 2, 40);
+          }
+        }
+      }
+
+      function frame(now) {
+        if (flight) {
+          const t = Math.min(1, Math.max(0, (now - flight.start) / FLIGHT_MS));
+          const eased = t * t * (3 - 2 * t); // smoothstep
+          shipDistance = flight.from + (flight.to - flight.from) * eased;
+          if (t === 1) {
+            const done = flight.onDone;
+            flight = null;
+            done();
+          }
+        }
+        draw(now);
+        requestAnimationFrame(frame);
+      }
+
+      // Initial render
+      refreshHud();
+      renderReport();
+      showScreen('intro');
+      requestAnimationFrame(frame);
+    }());
+  </script>
+</body>
+</html>
+<!-- [EOF] -->

@@ -1,0 +1,790 @@
+<!DOCTYPE html>
+<html lang="en-US">
+<head>
+  <meta charset="UTF-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <title>3D Maze Game</title>
+  <style>
+    body { font-family: Arial, sans-serif; margin: 16px; background: #f4f4f4; color: #222; }
+    h1 { font-size: 1.3em; margin: 0 0 8px; }
+    .panel { display: flex; flex-wrap: wrap; gap: 12px; align-items: end; margin-bottom: 12px; }
+	.panel label { font-weight: bold; }
+    label { display: flex; flex-direction: column; font-size: 0.85em; }
+    input { width: 70px; padding: 4px; }
+    button { padding: 6px 14px; cursor: pointer; }
+    canvas { background: #fff; border: 2px solid #333; display: block; }
+    #status { margin: 8px 0; font-weight: bold; min-height: 1.4em; }
+    .help { font-size: 0.8em; color: #555; }
+
+    /* Value tables: one table per floor, laid out side by side */
+    #boardTable { display: flex; flex-wrap: wrap; gap: 16px; margin-top: 16px; }
+    .bt-floor { border-collapse: separate; border-spacing: 0; background: #fff; font: 11px monospace; }
+    .bt-floor caption { font-weight: bold; margin-bottom: 4px; text-align: left; }
+    .bt-floor.bt-current caption { color: #1f5fd1; }
+    /* Each side of a cell has a 1px border: dark if the wall is closed, transparent if open */
+    .bt-cell { width: 28px; height: 28px; padding: 0; text-align: center; vertical-align: middle; border: 1px solid transparent; }
+    .bt-cell.wall-n { border-top-color: #222; }
+    .bt-cell.wall-e { border-right-color: #222; }
+    .bt-cell.wall-s { border-bottom-color: #222; }
+    .bt-cell.wall-w { border-left-color: #222; }
+    .bt-cell.bt-exit { background: #bfe8cb; }
+    .bt-cell.bt-player { background: #9ec1f5; font-weight: bold; }
+    .bt-stairs { color: #b36b00; }
+	
+	#title { display: block; text-align: center; font-weight: bolder; font-size: 2em;}
+	
+  </style>
+
+</head>
+<body>
+	<header>
+		<span id="title">3D Maze Game</span>
+		<p>Page loaded successfully.</p>
+	</header>
+
+
+<main>
+
+	<section>
+		<p>3D labyrinth demonstrator.</p>
+	
+	</section>
+
+
+	<section class="panel">
+		<label>Width <input id="cfgWidth" type="number" min="2" max="40" value="10"></label>
+		<label>Height <input id="cfgHeight" type="number" min="2" max="40" value="10"></label>
+		<label>Level (floors) <input id="cfgLevel" type="number" min="1" max="10" value="1"></label>
+		<label>Connectors per floor pair <input id="cfgConnectors" type="number" min="1" max="10" value="1"></label>
+	</section>
+	<section class="panel">
+		<button id="btnGenerate" type="button">Generate</button>
+		<button id="btnUp" type="button">Go up (PgUp)</button>
+		<button id="btnDown" type="button">Go down (PgDn)</button>
+	</section>
+
+	<hr>
+	<div id="status" aria-live="polite"></div>
+
+	<hr>
+	<section id="View3D"></section>
+
+	<hr>
+	<details>
+		<summary>View map</summary>
+		<canvas id="board" width="480" height="480"></canvas>
+	</details>
+	<hr>
+	<p class="help">
+    Arrow keys or WASD to move. PageUp / PageDown (or the buttons) to take stairs.<br>
+    Blue circle = you, green square = exit, triangles = stairs.
+	</p>
+
+
+	<!-- Value tables: one table per floor, filled by the script -->
+	<hr>
+	<section>
+		<details>
+			<summary>View the labyrinth table</summary>
+			<div id="boardTable"></div>
+		</details>
+		<hr>
+		<details>
+			<summary>View the algorithms</summary>
+			<p>
+<pre><code>
+```
+ALGORITHME Creusage_Par_Couloirs_Et_Reprise (version finale)
+
+ENTRÉE : une grille L x H, toutes les cellules à 0
+SORTIE : la même grille, chaque valeur codant les murs ouverts
+         (Nord = 1, Est = 2, Sud = 4, Ouest = 8)
+
+DÉBUT
+  1. La copie est la liste des cellules en ordre de lecture.
+  2. La cellule courante est (0,0). La retirer de la copie.
+
+  3. TANT QUE la copie n'est pas vide FAIRE
+
+       a. TANT QUE la courante a une voisine dans la copie FAIRE
+            - Tirer au hasard une telle voisine V (direction D).
+            - Ouvrir le mur des deux côtés :
+                valeur(courante) += bit(D)
+                valeur(V)        += bit(opposé de D)
+            - Retirer V de la copie.
+            - V devient la courante.
+          FIN TANT QUE
+
+       b. S'il reste des cellules dans la copie :
+            - R = première cellule de la copie.
+            - Choisir au hasard une voisine visitée W de R
+              (direction D de R vers W).
+            - Ouvrir le mur des deux côtés :
+                valeur(R) += bit(D)
+                valeur(W) += bit(opposé de D)
+            - Retirer R de la copie.
+            - R devient la courante.
+     FIN TANT QUE
+FIN
+```
+
+
+```
+ALGORITHME Connecteurs_Entre_Etages
+
+ENTRÉE : E étages, chacun déjà un labyrinthe 2D (valeurs 0 à 15)
+         K = nombre de connecteurs souhaités par paire d'étages (K >= 1)
+SORTIE : les mêmes étages, avec des bits Haut (16) et Bas (32) ajoutés
+
+DÉBUT
+  POUR chaque étage e de 0 à E-2 FAIRE
+      Initialiser la liste des positions déjà utilisées à vide.
+      RÉPÉTER K fois
+          a. Tirer une position (x, y) au hasard
+             qui n'est pas dans la liste des positions utilisées.
+          b. valeur(étage e, x, y)   += 32   (Bas, vers e+1)
+             valeur(étage e+1, x, y) += 16   (Haut, vers e)
+          c. Ajouter (x, y) à la liste des positions utilisées.
+      FIN RÉPÉTER
+  FIN POUR
+FIN
+```
+
+
+
+```
+ALGORITHME Generer_Niveau_Jeu
+
+ENTRÉE : N = numéro du niveau (donc N étages)
+         L x H = taille d'un étage
+         K = nombre de connecteurs par paire d'étages (K >= 1)
+SORTIE : N étages (valeurs 0 à 63), une entrée, une sortie
+
+DÉBUT
+  1. Générer N labyrinthes 2D parfaits avec l'algorithme
+     Creusage_Par_Couloirs_Et_Reprise.
+
+  2. SI N >= 2 ALORS
+       POUR chaque paire d'étages (e, e+1) FAIRE
+           Poser K connecteurs à des positions (x, y) distinctes :
+             valeur(e, x, y)   += 32   (Bas)
+             valeur(e+1, x, y) += 16   (Haut)
+       FIN POUR
+     FIN SI
+
+  3. Placer l'entrée sur l'étage 0, en (0,0).
+
+  4. Calculer, par parcours en largeur depuis l'entrée, la distance
+     de chaque cellule de l'étage N-1 (le dernier).
+     Placer la sortie sur la cellule la plus éloignée.
+FIN
+```
+</code></pre>			
+			</p>
+		</details>
+	</section>
+
+</main>
+
+	<hr>
+	<footer>
+		<p>footer to do</p>
+	</footer>
+
+<script>
+    // ---------------------------------------------------------------
+    // MazeCore: pure generation logic (no DOM access, easy to test)
+    // ---------------------------------------------------------------
+    var MazeCore = (function () {
+      'use strict';
+
+      // Direction bits: a cell value encodes its OPEN passages.
+      var N = 1, E = 2, S = 4, W = 8, UP = 16, DOWN = 32;
+
+      // Planar directions with their opposite bit.
+      var DIRS = [
+        { bit: N, opposite: S, dx: 0, dy: -1 },
+        { bit: E, opposite: W, dx: 1, dy: 0 },
+        { bit: S, opposite: N, dx: 0, dy: 1 },
+        { bit: W, opposite: E, dx: -1, dy: 0 }
+      ];
+
+      // Pick a random element of an array.
+      function pick(array, rng) {
+        return array[Math.floor(rng() * array.length)];
+      }
+
+      // Open the wall between two cells on both sides.
+      function openWall(cells, idxA, bitA, idxB, bitB) {
+        cells[idxA] |= bitA;
+        cells[idxB] |= bitB;
+      }
+
+      // List the neighbors of a cell whose visited state equals `wanted`.
+      function neighbors(idx, w, h, visited, wanted) {
+        var x = idx % w, y = Math.floor(idx / w), result = [];
+        DIRS.forEach(function (d) {
+          var nx = x + d.dx, ny = y + d.dy;
+          if (nx < 0 || ny < 0 || nx >= w || ny >= h) { return; }
+          var nIdx = ny * w + nx;
+          if ((visited[nIdx] === 1) === wanted) {
+            result.push({ idx: nIdx, dir: d });
+          }
+        });
+        return result;
+      }
+
+      // Generate one perfect 2D floor in O(N).
+      // Start at (0,0), dig corridors until a dead end, then resume from the
+      // first unvisited cell in reading order: it always has a visited neighbor.
+      function generateFloor(w, h, rng) {
+        var total = w * h;
+        var cells = new Uint8Array(total);
+        var visited = new Uint8Array(total);
+        var current = 0, pointer = 1, remaining = total - 1;
+        visited[0] = 1;
+
+        while (remaining > 0) {
+          // Digging phase: move to a random unvisited neighbor.
+          var free = neighbors(current, w, h, visited, false);
+          if (free.length > 0) {
+            var next = pick(free, rng);
+            openWall(cells, current, next.dir.bit, next.idx, next.dir.opposite);
+            visited[next.idx] = 1;
+            current = next.idx;
+          } else {
+            // Resume phase: first unvisited cell, linked to a visited neighbor.
+            while (visited[pointer] === 1) { pointer++; }
+            var back = pick(neighbors(pointer, w, h, visited, true), rng);
+            openWall(cells, pointer, back.dir.bit, back.idx, back.dir.opposite);
+            visited[pointer] = 1;
+            current = pointer;
+          }
+          remaining--;
+        }
+        return cells;
+      }
+
+      // Add `count` distinct stairs between floor e and floor e+1.
+      function addConnectors(floorA, floorB, count, rng) {
+        var positions = [], i, j, tmp;
+        for (i = 0; i < floorA.length; i++) { positions.push(i); }
+        // Partial Fisher-Yates shuffle: guarantees distinct positions.
+        var n = Math.min(count, positions.length);
+        for (i = 0; i < n; i++) {
+          j = i + Math.floor(rng() * (positions.length - i));
+          tmp = positions[i]; positions[i] = positions[j]; positions[j] = tmp;
+          floorA[positions[i]] |= DOWN;
+          floorB[positions[i]] |= UP;
+        }
+      }
+
+      // Neighbors reachable from a cell (planar + stairs), as {f, idx}.
+      function reachable(floors, w, f, idx) {
+        var v = floors[f][idx], x = idx % w, y = Math.floor(idx / w), out = [];
+        DIRS.forEach(function (d) {
+          if (v & d.bit) { out.push({ f: f, idx: (y + d.dy) * w + (x + d.dx) }); }
+        });
+        if (v & UP) { out.push({ f: f - 1, idx: idx }); }
+        if (v & DOWN) { out.push({ f: f + 1, idx: idx }); }
+        return out;
+      }
+
+      // Breadth-first search from the entry; returns the farthest cell
+      // of the last floor (the exit).
+      function findExit(floors, w) {
+        var dist = floors.map(function (fl) { return new Int32Array(fl.length).fill(-1); });
+        var queue = [{ f: 0, idx: 0 }], head = 0, best = null;
+        dist[0][0] = 0;
+        while (head < queue.length) {
+          var c = queue[head++];
+          reachable(floors, w, c.f, c.idx).forEach(function (nb) {
+            if (dist[nb.f][nb.idx] === -1) {
+              dist[nb.f][nb.idx] = dist[c.f][c.idx] + 1;
+              queue.push(nb);
+            }
+          });
+        }
+        var last = floors.length - 1;
+        for (var i = 0; i < dist[last].length; i++) {
+          if (best === null || dist[last][i] > dist[last][best]) { best = i; }
+        }
+        return { f: last, idx: best, distance: dist[last][best] };
+      }
+
+      // Build a complete level: `floorCount` floors, `k` connectors per pair.
+      function buildLevel(w, h, floorCount, k, rng) {
+        rng = rng || Math.random;
+        var floors = [], e;
+        for (e = 0; e < floorCount; e++) { floors.push(generateFloor(w, h, rng)); }
+        for (e = 0; e < floorCount - 1; e++) { addConnectors(floors[e], floors[e + 1], k, rng); }
+        return { w: w, h: h, floors: floors, entry: { f: 0, idx: 0 }, exit: findExit(floors, w) };
+      }
+
+      return {
+        N: N, E: E, S: S, W: W, UP: UP, DOWN: DOWN, DIRS: DIRS,
+        generateFloor: generateFloor,
+        buildLevel: buildLevel
+      };
+    })();
+    // [end]
+
+// ---------------------------------------------------------------
+// View3D: full-maze 3D view of the current floor (render only).
+// Replaces the previous View3D block (same public interface),
+// plus toggleMode() to switch between chase camera and eye level.
+// ---------------------------------------------------------------
+var View3D = (function (core) {
+  'use strict';
+
+  var host = document.getElementById('View3D');
+  var canvas = document.createElement('canvas');
+  canvas.width = 800;
+  canvas.height = 600;
+  // Inline styles only (works with a strict style-src CSP).
+  canvas.style.display = 'block';
+  canvas.style.background = '#000';
+  canvas.style.border = '2px solid #333';
+  host.appendChild(canvas);
+
+  var ctx = canvas.getContext('2d');
+  var W = canvas.width, H = canvas.height, CX = W / 2, CY = H / 2;
+  var NEAR = 0.1;                       // Near clipping plane (cell units).
+  var DIR_NAMES = ['North', 'East', 'South', 'West'];
+
+  // Camera presets. back = distance behind the player, height = camera
+  // height, wallH = wall height, fog = darkening factor per unit of distance.
+  var MODES = {
+    chase: { back: 2.2, height: 3.2, wallH: 0.8, focal: W * 0.7, fog: 0.06 },
+    eye:   { back: 0,   height: 0.5, wallH: 1.0, focal: W * 0.4, fog: 0.35 }
+  };
+  var modeName = 'chase';
+
+  // World axes: X = east, Y = up, Z = south (same as grid x / y).
+  // Current camera, recomputed at each render().
+  var cam = { x: 0, y: 0, z: 0, fx: 0, fz: 0, cp: 1, sp: 0, focal: 1 };
+
+  // Cache of the static geometry of the displayed floor.
+  var cache = { maze: null, floor: -1, walls: [], marks: [] };
+
+  // World point -> camera space [lateral, height, depth].
+  // Forward = (fx*cp, -sp, fz*cp), right = (-fz, 0, fx), up = (fx*sp, cp, fz*sp).
+  function toCam(X, Y, Z) {
+    var rx = X - cam.x, ry = Y - cam.y, rz = Z - cam.z;
+    var along = rx * cam.fx + rz * cam.fz;
+    return [
+      -rx * cam.fz + rz * cam.fx,
+      along * cam.sp + ry * cam.cp,
+      along * cam.cp - ry * cam.sp
+    ];
+  }
+
+  // Clip a camera-space polygon against the near plane (Sutherland-Hodgman).
+  function clipNear(pts) {
+    var out = [], i, a, b, t;
+    for (i = 0; i < pts.length; i++) {
+      a = pts[i];
+      b = pts[(i + 1) % pts.length];
+      if (a[2] >= NEAR) { out.push(a); }
+      if ((a[2] >= NEAR) !== (b[2] >= NEAR)) {
+        t = (NEAR - a[2]) / (b[2] - a[2]);
+        out.push([a[0] + t * (b[0] - a[0]), a[1] + t * (b[1] - a[1]), NEAR]);
+      }
+    }
+    return out;
+  }
+
+  // Fill a polygon given as [[X, Y, Z], ...] in world coordinates.
+  function poly(worldPts, fill, outline) {
+    var pts = clipNear(worldPts.map(function (p) { return toCam(p[0], p[1], p[2]); }));
+    if (pts.length < 3) { return; }
+    ctx.beginPath();
+    pts.forEach(function (p, i) {
+      var sx = CX + p[0] * cam.focal / p[2], sy = CY - p[1] * cam.focal / p[2];
+      if (i === 0) { ctx.moveTo(sx, sy); } else { ctx.lineTo(sx, sy); }
+    });
+    ctx.closePath();
+    ctx.fillStyle = fill;
+    ctx.fill();
+    if (outline) {
+      ctx.strokeStyle = 'rgba(0, 0, 0, 0.5)';
+      ctx.lineWidth = 1;
+      ctx.stroke();
+    }
+  }
+
+  // Darken a base color [r, g, b] with the distance.
+  function shade(rgb, dist) {
+    var k = 1 / (1 + dist * MODES[modeName].fog);
+    return 'rgb(' + Math.round(rgb[0] * k) + ',' + Math.round(rgb[1] * k) + ',' + Math.round(rgb[2] * k) + ')';
+  }
+
+  // Build (once per floor) the list of closed wall segments and floor marks.
+  // A shared wall is closed on both sides, so each cell only emits its N and W
+  // walls; the S and E walls are emitted only on the maze border.
+  function buildGeometry(maze, f) {
+    var floor = maze.floors[f], walls = [], marks = [], x, y, v;
+    function wall(x1, z1, x2, z2, vertical) {
+      walls.push({ x1: x1, z1: z1, x2: x2, z2: z2, vertical: vertical,
+                   mx: (x1 + x2) / 2, mz: (z1 + z2) / 2 });
+    }
+    for (y = 0; y < maze.h; y++) {
+      for (x = 0; x < maze.w; x++) {
+        v = floor[y * maze.w + x];
+        if (!(v & core.N)) { wall(x, y, x + 1, y, false); }
+        if (!(v & core.W)) { wall(x, y, x, y + 1, true); }
+        if (y === maze.h - 1 && !(v & core.S)) { wall(x, y + 1, x + 1, y + 1, false); }
+        if (x === maze.w - 1 && !(v & core.E)) { wall(x + 1, y, x + 1, y + 1, true); }
+        if (v & core.DOWN) { marks.push({ x: x, y: y, rgb: [15, 15, 15] }); }
+        if (v & core.UP) { marks.push({ x: x, y: y, rgb: [235, 235, 200] }); }
+        if (maze.exit.f === f && maze.exit.idx === y * maze.w + x) {
+          marks.push({ x: x, y: y, rgb: [46, 158, 79] });
+        }
+      }
+    }
+    cache = { maze: maze, floor: f, walls: walls, marks: marks };
+  }
+
+  // Place the camera behind and above the player, looking at the player.
+  function setupCamera(pos) {
+    var m = MODES[modeName], d = core.DIRS[pos.dir], len;
+    cam.fx = d.dx;
+    cam.fz = d.dy;
+    cam.x = pos.x + 0.5 - d.dx * m.back;
+    cam.z = pos.y + 0.5 - d.dy * m.back;
+    cam.y = m.height;
+    cam.focal = m.focal;
+    if (m.back > 0) {
+      len = Math.sqrt(m.back * m.back + m.height * m.height);
+      cam.cp = m.back / len;     // cos(pitch)
+      cam.sp = m.height / len;   // sin(pitch), looking down
+    } else {
+      cam.cp = 1;
+      cam.sp = 0;
+    }
+  }
+
+  // Render the whole floor from pos = { f, x, y, dir } (dir = index in core.DIRS).
+  function render(maze, pos) {
+    var m = MODES[modeName], d = core.DIRS[pos.dir];
+    if (cache.maze !== maze || cache.floor !== pos.f) { buildGeometry(maze, pos.f); }
+    setupCamera(pos);
+
+    // Background and floor slab.
+    ctx.fillStyle = '#1b1b22';
+    ctx.fillRect(0, 0, W, H);
+    poly([[0, 0, 0], [maze.w, 0, 0], [maze.w, 0, maze.h], [0, 0, maze.h]], '#4a4338', false);
+
+    // Flat marks on the floor: stairs and exit.
+    cache.marks.forEach(function (k) {
+      poly([[k.x + 0.2, 0.01, k.y + 0.2], [k.x + 0.8, 0.01, k.y + 0.2],
+            [k.x + 0.8, 0.01, k.y + 0.8], [k.x + 0.2, 0.01, k.y + 0.8]],
+           shade(k.rgb, 0), false);
+    });
+
+    // Player arrow on the floor, pointing in the facing direction.
+    var pcx = pos.x + 0.5, pcz = pos.y + 0.5, rx = -d.dy, rz = d.dx;
+    poly([[pcx + d.dx * 0.35, 0.02, pcz + d.dy * 0.35],
+          [pcx - d.dx * 0.25 + rx * 0.25, 0.02, pcz - d.dy * 0.25 + rz * 0.25],
+          [pcx - d.dx * 0.25 - rx * 0.25, 0.02, pcz - d.dy * 0.25 - rz * 0.25]],
+         '#3b82f6', true);
+
+    // Walls, sorted from the farthest to the nearest (painter's algorithm).
+    var sorted = cache.walls.map(function (w) {
+      var dx = w.mx - cam.x, dz = w.mz - cam.z;
+      return { w: w, dist: Math.sqrt(dx * dx + dz * dz) };
+    }).sort(function (a, b) { return b.dist - a.dist; });
+
+    sorted.forEach(function (s) {
+      var w = s.w, base = w.vertical ? [140, 110, 80] : [175, 145, 108];
+      poly([[w.x1, 0, w.z1], [w.x2, 0, w.z2], [w.x2, m.wallH, w.z2], [w.x1, m.wallH, w.z1]],
+           shade(base, s.dist), true);
+    });
+
+    // HUD.
+    var here = maze.floors[pos.f][pos.y * maze.w + pos.x];
+    var hint = (here & core.DOWN ? '  [PgDn: stairs down]' : '') + (here & core.UP ? '  [PgUp: stairs up]' : '');
+    ctx.fillStyle = '#fff';
+    ctx.font = '14px monospace';
+    ctx.textAlign = 'left';
+    ctx.textBaseline = 'top';
+    ctx.fillText('Floor ' + (pos.f + 1) + '/' + maze.floors.length + '  facing ' + DIR_NAMES[pos.dir] +
+                 '  view: ' + modeName + ' (V)' + hint, 8, 8);
+  }
+
+  // Switch between the chase camera and the eye-level camera.
+  function toggleMode() { modeName = modeName === 'chase' ? 'eye' : 'chase'; }
+
+  return { render: render, toggleMode: toggleMode };
+})(MazeCore);
+// [end]
+
+
+
+    // ---------------------------------------------------------------
+    // Game UI: rendering, input and progression
+    // ---------------------------------------------------------------
+    (function (core) {
+      'use strict';
+
+      var canvas = document.getElementById('board');
+      var ctx = canvas.getContext('2d');
+      var statusEl = document.getElementById('status');
+      var tableHost = document.getElementById('boardTable');
+      var state = null; // { level, maze, pos: {f, x, y}, cell }
+
+      // Table references, rebuilt on each generate():
+      // tables[f] = <table> element, tableCells[f][idx] = <td> element.
+      var tables = [];
+      var tableCells = [];
+      var lastPlayerCell = null; // <td> currently highlighted as the player
+
+      // Bit names, ordered from bit 0 to bit 5 (used for the tooltips).
+      var BIT_NAMES = [
+        { bit: core.N, name: 'N' }, { bit: core.E, name: 'E' },
+        { bit: core.S, name: 'S' }, { bit: core.W, name: 'W' },
+        { bit: core.UP, name: 'UP' }, { bit: core.DOWN, name: 'DOWN' }
+      ];
+
+      // Read a numeric input and clamp it to its allowed range.
+      function readInt(id, min, max) {
+        var el = document.getElementById(id);
+        var v = parseInt(el.value, 10);
+        if (isNaN(v)) { v = min; }
+        v = Math.max(min, Math.min(max, v));
+        el.value = v;
+        return v;
+      }
+
+      // Start a new game with the values from the interface.
+      function generate() {
+        var w = readInt('cfgWidth', 2, 40);
+        var h = readInt('cfgHeight', 2, 40);
+        var level = readInt('cfgLevel', 1, 10);
+        var k = readInt('cfgConnectors', 1, 10);
+		
+		
+        state = {
+          level: level,
+          maze: core.buildLevel(w, h, level, k),
+          pos: { f: 0, x: 0, y: 0, dir: 0 },
+          cell: Math.floor(Math.min(480 / w, 480 / h))
+        };
+		
+		// Face the first open direction of the entry cell.
+		var entryValue = state.maze.floors[0][0];
+		state.pos.dir = core.DIRS.findIndex(function (d) { return entryValue & d.bit; });
+		
+        canvas.width = state.cell * w;
+        canvas.height = state.cell * h;
+        setStatus('Level ' + level + ' - floor 1 / ' + level + '. Find the exit.');
+        buildTables();
+        draw();
+      }
+
+      function setStatus(text) { statusEl.textContent = text; }
+
+      // Build the value tables (one per floor). Done once per generate(),
+      // so moving the player only toggles CSS classes (see highlightTables).
+      function buildTables() {
+        var m = state.maze;
+        tableHost.textContent = '';
+        tables = [];
+        tableCells = [];
+        lastPlayerCell = null;
+
+        m.floors.forEach(function (floor, f) {
+          var table = document.createElement('table');
+          table.className = 'bt-floor';
+          table.createCaption().textContent = 'Floor ' + (f + 1);
+          var cellsOfFloor = [];
+
+          for (var y = 0; y < m.h; y++) {
+            var row = table.insertRow();
+            for (var x = 0; x < m.w; x++) {
+              var idx = y * m.w + x;
+              var v = floor[idx];
+              var td = row.insertCell();
+              td.className = 'bt-cell' + wallClasses(v);
+              td.textContent = String(v);
+              td.title = describeValue(v, x, y);
+
+              // Stair marker next to the value.
+              if (v & (core.UP | core.DOWN)) {
+                var mark = document.createElement('span');
+                mark.className = 'bt-stairs';
+                mark.textContent = (v & core.UP ? '\u25B2' : '') + (v & core.DOWN ? '\u25BC' : '');
+                td.appendChild(mark);
+              }
+              if (m.exit.f === f && m.exit.idx === idx) { td.classList.add('bt-exit'); }
+              cellsOfFloor.push(td);
+            }
+          }
+          tables.push(table);
+          tableCells.push(cellsOfFloor);
+          tableHost.appendChild(table);
+        });
+      }
+
+      // CSS classes for the CLOSED walls of a cell (bit not set = wall).
+      function wallClasses(v) {
+        var out = '';
+        if (!(v & core.N)) { out += ' wall-n'; }
+        if (!(v & core.E)) { out += ' wall-e'; }
+        if (!(v & core.S)) { out += ' wall-s'; }
+        if (!(v & core.W)) { out += ' wall-w'; }
+        return out;
+      }
+
+      // Tooltip text: position, decimal value, 6-bit binary and open sides.
+      function describeValue(v, x, y) {
+        var bin = v.toString(2);
+        while (bin.length < 6) { bin = '0' + bin; } // PowerShell 5.1-style safe padding, no padStart needed
+        var open = BIT_NAMES.filter(function (b) { return v & b.bit; })
+                            .map(function (b) { return b.name; });
+        return '(' + x + ', ' + y + ') value ' + v + ' = ' + bin +
+               ' [DOWN UP W S E N] open: ' + (open.length ? open.join(', ') : 'none');
+      }
+
+      // Move the player highlight and mark the current floor's table.
+      function highlightTables() {
+        var p = state.pos, m = state.maze;
+        if (lastPlayerCell) { lastPlayerCell.classList.remove('bt-player'); }
+        lastPlayerCell = tableCells[p.f][p.y * m.w + p.x];
+        lastPlayerCell.classList.add('bt-player');
+        tables.forEach(function (t, f) { t.classList.toggle('bt-current', f === p.f); });
+      }
+
+      // Draw the current floor.
+      function draw() {
+        var m = state.maze, c = state.cell, f = state.pos.f;
+        ctx.clearRect(0, 0, canvas.width, canvas.height);
+        ctx.strokeStyle = '#222';
+        ctx.lineWidth = 2;
+        ctx.font = Math.floor(c * 0.5) + 'px Arial';
+        ctx.textAlign = 'center';
+        ctx.textBaseline = 'middle';
+
+        for (var idx = 0; idx < m.w * m.h; idx++) {
+          var x = (idx % m.w) * c, y = Math.floor(idx / m.w) * c;
+          var v = m.floors[f][idx];
+          ctx.beginPath();
+          // Draw a wall on each side whose bit is NOT set.
+          if (!(v & core.N)) { ctx.moveTo(x, y); ctx.lineTo(x + c, y); }
+          if (!(v & core.E)) { ctx.moveTo(x + c, y); ctx.lineTo(x + c, y + c); }
+          if (!(v & core.S)) { ctx.moveTo(x, y + c); ctx.lineTo(x + c, y + c); }
+          if (!(v & core.W)) { ctx.moveTo(x, y); ctx.lineTo(x, y + c); }
+          ctx.stroke();
+          // Stair markers.
+          ctx.fillStyle = '#b36b00';
+          if (v & core.UP) { ctx.fillText('\u25B2', x + c / 2, y + c / 2); }
+          if (v & core.DOWN) { ctx.fillText('\u25BC', x + c / 2, y + c / 2); }
+        }
+
+        // Exit (only visible on the last floor).
+        if (m.exit.f === f) {
+          var ex = (m.exit.idx % m.w) * c, ey = Math.floor(m.exit.idx / m.w) * c;
+          ctx.fillStyle = '#2e9e4f';
+          ctx.fillRect(ex + c * 0.25, ey + c * 0.25, c * 0.5, c * 0.5);
+        }
+
+        // Player.
+        ctx.fillStyle = '#1f5fd1';
+        ctx.beginPath();
+        ctx.arc(state.pos.x * c + c / 2, state.pos.y * c + c / 2, c * 0.28, 0, Math.PI * 2);
+        ctx.fill();
+
+		// Facing indicator on the 2D canvas.
+		var fd = core.DIRS[state.pos.dir];
+		var pcx = state.pos.x * c + c / 2, pcy = state.pos.y * c + c / 2;
+		ctx.strokeStyle = '#fff';
+		ctx.lineWidth = 2;
+		ctx.beginPath();
+		ctx.moveTo(pcx, pcy);
+		ctx.lineTo(pcx + fd.dx * c * 0.28, pcy + fd.dy * c * 0.28);
+		ctx.stroke();
+
+		// First-person view.
+		View3D.render(m, state.pos);
+
+        // Keep the tables in sync with the canvas.
+        highlightTables();
+      }
+
+      // Try to move in a planar direction.
+      function move(dir) {
+        var m = state.maze, p = state.pos;
+        if (!(m.floors[p.f][p.y * m.w + p.x] & dir.bit)) { return; } // Wall.
+        p.x += dir.dx;
+        p.y += dir.dy;
+        afterMove();
+      }
+	  
+	  // Turn on the spot: delta = -1 (left) or +1 (right).
+		function turn(delta) {
+		  state.pos.dir = (state.pos.dir + delta + 4) % 4;
+		  draw();
+		}
+
+      // Try to take stairs: delta = -1 (up) or +1 (down).
+      function takeStairs(delta) {
+        var m = state.maze, p = state.pos;
+        var bit = delta > 0 ? core.DOWN : core.UP;
+        if (!(m.floors[p.f][p.y * m.w + p.x] & bit)) {
+          setStatus('No stairs here.');
+          return;
+        }
+        p.f += delta;
+        afterMove();
+      }
+
+      // Update the status, check victory and redraw.
+      function afterMove() {
+        var m = state.maze, p = state.pos;
+        draw();
+        if (p.f === m.exit.f && p.y * m.w + p.x === m.exit.idx) {
+          if (state.level < 10) {
+            document.getElementById('cfgLevel').value = state.level + 1;
+            setStatus('Level ' + state.level + ' completed! Starting level ' + (state.level + 1) + '...');
+            setTimeout(generate, 800);
+          } else {
+            setStatus('Congratulations, all levels completed!');
+          }
+        } else {
+          setStatus('Level ' + state.level + ' - floor ' + (p.f + 1) + ' / ' + state.level);
+        }
+      }
+
+// WASD: absolute moves (2D view). Arrow keys: relative to the facing direction (3D view).
+var KEYS = { w: 0, W: 0, d: 1, D: 1, s: 2, S: 2, a: 3, A: 3 };
+
+document.addEventListener('keydown', function (ev) {
+  if (!state || ev.target.tagName === 'INPUT') { return; }
+  var p = state.pos, handled = true;
+
+  if (ev.key === 'ArrowUp') { move(core.DIRS[p.dir]); }                // Forward
+  else if (ev.key === 'ArrowDown') { move(core.DIRS[(p.dir + 2) % 4]); } // Backward (no turn)
+  else if (ev.key === 'ArrowLeft') { turn(-1); }
+  else if (ev.key === 'ArrowRight') { turn(1); }
+  else if (Object.prototype.hasOwnProperty.call(KEYS, ev.key)) { move(core.DIRS[KEYS[ev.key]]); }
+  else if (ev.key === 'PageUp') { takeStairs(-1); }
+  else if (ev.key === 'PageDown') { takeStairs(1); }
+  else if (ev.key === 'v' || ev.key === 'V') { View3D.toggleMode(); draw(); }
+  else { handled = false; }
+
+  if (handled) { ev.preventDefault(); }
+});
+
+      document.getElementById('btnGenerate').addEventListener('click', generate);
+      document.getElementById('btnUp').addEventListener('click', function () { if (state) { takeStairs(-1); } });
+      document.getElementById('btnDown').addEventListener('click', function () { if (state) { takeStairs(1); } });
+
+      generate();
+    })(MazeCore, View3D);
+    // [end]
+  </script>
+  
+  
+</body>
+</html>
+<!-- [EOF] -->
